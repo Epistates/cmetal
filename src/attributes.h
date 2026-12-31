@@ -157,7 +157,7 @@ MC_NOINLINE inline Diagnostic readAttributes(DEV const uchar *src, DEV const Tok
                 if (!formatAttribute(src, ts, i)) return issue(name, BadAttribute);
             } else if (matches(p, len, "noreturn") || matches(p, len, "unused") ||
                        matches(p, len, "warn_unused_result")) {
-                // MetalC has no fallthrough, unused or result-discard warnings.
+                // CMetal has no fallthrough, unused or result-discard warnings.
             } else {
                 bool section = matches(p, len, "section");
                 if (!section && !matches(p, len, "alias")) return issue(name, BadAttribute);

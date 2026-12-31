@@ -17,7 +17,7 @@ def git(*args, data=None):
 
 def sources():
     if not (ROOT / ".git").exists():
-        raise SystemExit("Run make dist in the MetalC Git checkout.")
+        raise SystemExit("Run make dist in the CMetal Git checkout.")
     if git("diff", "--name-only", "-z"):
         raise SystemExit("Unstaged changes found. Review and stage the files for the source archive.")
     entries = {}
@@ -41,11 +41,11 @@ def sources():
                  "scripts/check-docs.py", "scripts/pack-source.py", "docs/releasing.md",
                  "Package.swift", "scripts/pack-sdk.sh", "scripts/metal-tool.sh", "docs/sdk.md",
                  "src/commands.h", "src/session.h", "src/metal_archive.h", "tests/pipelines.mtlp-json",
-                 "include/metalc.h", "include/module.modulemap", "sdk/library.s", "sdk/metalc.mm",
-                 "sdk/MetalC/Compiler.swift", "tests/sdk/client.c", "tests/sdk/check.sh",
+                 "include/cmetal.h", "include/module.modulemap", "sdk/library.s", "sdk/cmetal.mm",
+                 "sdk/CMetal/Compiler.swift", "tests/sdk/client.c", "tests/sdk/check.sh",
                  "tests/sdk/swift/CompilerTests.swift", "examples/sdk/compile.c", "examples/sdk/profile/main.swift",
-                 "tests/test.py", "tests/metal_archive.py", "tests/compiler_cases/harness.py",
-                 "project.yml", "metalc.xcodeproj/project.pbxproj"):
+                 "tests/test.py", "tests/quick_start.py", "tests/metal_archive.py", "tests/compiler_cases/harness.py",
+                 "project.yml", "cmetal.xcodeproj/project.pbxproj"):
         if name not in entries:
             raise SystemExit(f"Missing {name} in Git index")
     # Read the reviewed blobs in one Git process. A concurrent edit to the
@@ -83,7 +83,7 @@ def publish(path, data):
 def main():
     files = sources()
     version = re.search(rb'Version = "([0-9a-z.-]+)"', files["src/version.h"][0])[1].decode("ascii")
-    prefix = "metalc-" + version
+    prefix = "cmetal-" + version
     manifest = "".join(f"{digest(files[name][0])}  {name}\n" for name in sorted(files))
     files["MANIFEST.sha256"] = (manifest.encode("utf-8"), 0o644)
     folder = ROOT / "build" / "release"

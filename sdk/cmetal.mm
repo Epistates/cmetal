@@ -1,31 +1,31 @@
-#include "metalc.h"
+#include "cmetal.h"
 #include "commands.h"
 #include <climits>
 #include <mutex>
 
-extern "C" const char metalc_shader_bytes[];
-extern "C" const size_t metalc_shader_size;
+extern "C" const char cmetal_shader_bytes[];
+extern "C" const size_t cmetal_shader_size;
 
-std::string_view mc::compilerLibrary() { return {metalc_shader_bytes, metalc_shader_size}; }
+std::string_view mc::compilerLibrary() { return {cmetal_shader_bytes, cmetal_shader_size}; }
 
-struct metalc_session {
+struct cmetal_session {
     std::mutex lock;
     mc::Session driver;
-    metalc_session(uint32_t mode, const char *path)
-        : driver(mode == METALC_MODE_CPU, mode == METALC_MODE_VERIFY, path) {}
+    cmetal_session(uint32_t mode, const char *path)
+        : driver(mode == CMETAL_MODE_CPU, mode == CMETAL_MODE_VERIFY, path) {}
 };
 
-struct metalc_result {
+struct cmetal_result {
     int32_t status = 1;
     std::string object, out, err;
     uint64_t pipelines = 0, allocations = 0;
 };
 
 namespace {
-metalc_result *failureResult(const char *message) noexcept {
+cmetal_result *failureResult(const char *message) noexcept {
     try {
-        auto result = std::make_unique<metalc_result>();
-        result->err = std::string("metalc: error: ") + message + "\n";
+        auto result = std::make_unique<cmetal_result>();
+        result->err = std::string("cmetal: error: ") + message + "\n";
         return result.release();
     } catch (...) {
         return nullptr;
@@ -46,7 +46,7 @@ struct Input {
 int perform(mc::Session &driver, const Input *input, size_t argc, const char *const *argv,
             FILE *out, FILE *err, std::string &object) {
     if (argc >= INT_MAX || (argc && !argv)) throw std::runtime_error("invalid compiler argument vector");
-    std::vector<const char *> arguments = {"metalc"};
+    std::vector<const char *> arguments = {"cmetal"};
     for (size_t i = 0; i < argc; ++i) {
         checkString(argv[i]);
         arguments.push_back(argv[i]);
@@ -75,23 +75,23 @@ int perform(mc::Session &driver, const Input *input, size_t argc, const char *co
     return mc::compile(opts, driver, files, deps, objects, preprocessed, err, nullptr, &memory) ? 0 : 1;
 }
 
-metalc_result *request(metalc_session *session, const Input *input, size_t argc, const char *const *argv) noexcept {
+cmetal_result *request(cmetal_session *session, const Input *input, size_t argc, const char *const *argv) noexcept {
     @autoreleasepool {
         try {
             if (!session) return failureResult("missing compiler session");
             std::lock_guard<std::mutex> guard(session->lock);
             auto &driver = session->driver;
-            auto result = std::make_unique<metalc_result>();
+            auto result = std::make_unique<cmetal_result>();
             mc::CapturedStream out, err;
             driver.compiler.beginRequest({}, nullptr);
             try {
                 result->status = perform(driver, input, argc, argv, out.file(), err.file(), result->object);
             } catch (const std::exception &e) {
                 driver.compiler.endEncoding();
-                std::fprintf(err.file(), "metalc: error: %s\n", e.what());
+                std::fprintf(err.file(), "cmetal: error: %s\n", e.what());
             } catch (...) {
                 driver.compiler.endEncoding();
-                std::fputs("metalc: error: unexpected compiler exception\n", err.file());
+                std::fputs("cmetal: error: unexpected compiler exception\n", err.file());
             }
             if (result->status) result->object.clear();
             result->pipelines = driver.compiler.pipelineCount();
@@ -107,23 +107,23 @@ metalc_result *request(metalc_session *session, const Input *input, size_t argc,
     }
 }
 
-metalc_bytes view(const std::string &bytes) {
+cmetal_bytes view(const std::string &bytes) {
     if (bytes.empty()) return {};
     return {reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()};
 }
 } // namespace
 
-uint32_t metalc_abi_version() { return METALC_ABI_VERSION; }
-const char *metalc_version() { return mc::Version; }
+uint32_t cmetal_abi_version() { return CMETAL_ABI_VERSION; }
+const char *cmetal_version() { return mc::Version; }
 
-metalc_session *metalc_session_create(uint32_t mode, const char *path, metalc_result **error) {
+cmetal_session *cmetal_session_create(uint32_t mode, const char *path, cmetal_result **error) {
     if (error) *error = nullptr;
     @autoreleasepool {
         try {
-            if (mode != METALC_MODE_METAL && mode != METALC_MODE_CPU && mode != METALC_MODE_VERIFY)
+            if (mode != CMETAL_MODE_METAL && mode != CMETAL_MODE_CPU && mode != CMETAL_MODE_VERIFY)
                 throw std::runtime_error("unknown compiler execution mode");
-            if (path && mode != METALC_MODE_CPU) checkString(path);
-            return new metalc_session(mode, path);
+            if (path && mode != CMETAL_MODE_CPU) checkString(path);
+            return new cmetal_session(mode, path);
         } catch (const std::exception &e) {
             if (error) *error = failureResult(e.what());
         } catch (...) {
@@ -133,24 +133,24 @@ metalc_session *metalc_session_create(uint32_t mode, const char *path, metalc_re
     }
 }
 
-void metalc_session_destroy(metalc_session *session) {
+void cmetal_session_destroy(cmetal_session *session) {
     @autoreleasepool { delete session; }
 }
 
-metalc_result *metalc_compile(metalc_session *session, const char *filename, const void *source,
+cmetal_result *cmetal_compile(cmetal_session *session, const char *filename, const void *source,
                               size_t length, size_t argc, const char *const *argv) {
     Input input{filename, source, length};
     return request(session, &input, argc, argv);
 }
 
-metalc_result *metalc_run(metalc_session *session, size_t argc, const char *const *argv) {
+cmetal_result *cmetal_run(cmetal_session *session, size_t argc, const char *const *argv) {
     return request(session, nullptr, argc, argv);
 }
 
-int32_t metalc_result_status(const metalc_result *result) { return result ? result->status : -1; }
-metalc_bytes metalc_result_object(const metalc_result *result) { return result ? view(result->object) : metalc_bytes{}; }
-metalc_bytes metalc_result_stdout(const metalc_result *result) { return result ? view(result->out) : metalc_bytes{}; }
-metalc_bytes metalc_result_stderr(const metalc_result *result) { return result ? view(result->err) : metalc_bytes{}; }
-uint64_t metalc_result_pipelines(const metalc_result *result) { return result ? result->pipelines : 0; }
-uint64_t metalc_result_allocations(const metalc_result *result) { return result ? result->allocations : 0; }
-void metalc_result_destroy(metalc_result *result) { delete result; }
+int32_t cmetal_result_status(const cmetal_result *result) { return result ? result->status : -1; }
+cmetal_bytes cmetal_result_object(const cmetal_result *result) { return result ? view(result->object) : cmetal_bytes{}; }
+cmetal_bytes cmetal_result_stdout(const cmetal_result *result) { return result ? view(result->out) : cmetal_bytes{}; }
+cmetal_bytes cmetal_result_stderr(const cmetal_result *result) { return result ? view(result->err) : cmetal_bytes{}; }
+uint64_t cmetal_result_pipelines(const cmetal_result *result) { return result ? result->pipelines : 0; }
+uint64_t cmetal_result_allocations(const cmetal_result *result) { return result ? result->allocations : 0; }
+void cmetal_result_destroy(cmetal_result *result) { delete result; }

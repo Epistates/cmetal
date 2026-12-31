@@ -1,4 +1,4 @@
-name: metalc
+name: cmetal
 options:
   deploymentTarget:
     macOS: "13.0"
@@ -17,7 +17,7 @@ fileGroups:
   - LICENSE-APACHE
   - LICENSE-MIT
 targets:
-  metalc:
+  cmetal:
     type: tool
     platform: macOS
     sources:
@@ -58,34 +58,34 @@ targets:
     settings:
       base:
         ARCHS: arm64
-        PRODUCT_BUNDLE_IDENTIFIER: local.metalc.tests
+        PRODUCT_BUNDLE_IDENTIFIER: local.cmetal.tests
         GENERATE_INFOPLIST_FILE: YES
     dependencies:
-      - target: metalc
+      - target: cmetal
         link: false
 schemes:
-  metalc-archive:
+  cmetal-archive:
     build:
       targets:
-        metalc: all
+        cmetal: all
     test:
       targets: [MetalTests]
       environmentVariables:
-        METALC_BINARY_ARCHIVE: "$(SRCROOT)/build/device.metallib"
+        CMETAL_BINARY_ARCHIVE: "$(SRCROOT)/build/device.metallib"
     run:
       config: Debug
       environmentVariables:
-        METALC_BINARY_ARCHIVE: "$(SRCROOT)/build/device.metallib"
+        CMETAL_BINARY_ARCHIVE: "$(SRCROOT)/build/device.metallib"
       commandLineArguments:
         "--verify": true
         "--stats": true
         "-c": true
         "$(SRCROOT)/examples/fibonacci.c": true
         "-o $(BUILT_PRODUCTS_DIR)/fibonacci.o": true
-  metalc:
+  cmetal:
     build:
       targets:
-        metalc: all
+        cmetal: all
     test:
       targets: [MetalTests]
     run:

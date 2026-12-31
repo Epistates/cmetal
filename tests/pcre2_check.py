@@ -102,13 +102,13 @@ def main():
     src = Path(os.getenv("PCRE2_SRC", ROOT / "build/upstream/pcre2-10.50")).resolve()
     if not (src / "RunTest.py").is_file() or not (src / "src/config.h.generic").is_file():
         parser.error(f"Missing PCRE2 10.50 release at {src}. Run make fetch-pcre2 or set PCRE2_SRC.")
-    cc = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
+    cc = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
     mode = "--verify" if args.verify else "--cpu"
     print(f"Testing {src} with {cc.name} {mode}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="metalc-pcre2-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cmetal-pcre2-") as tmp:
         root = Path(tmp)
         units, flags = inputs(src, root)
-        builds = {"clang": None, "metalc": [cc, mode]}
+        builds = {"clang": None, "cmetal": [cc, mode]}
         libs = {}
         for name, compiler in builds.items():
             libs[name], symbols = compile_all(src, root / name, units, flags, compiler)

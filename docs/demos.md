@@ -1,6 +1,6 @@
 # Metal and Hypervisor examples
 
-[MetalC](../README.md) · [All guides](../README.md#documentation)
+[CMetal](../README.md) · [All guides](../README.md#documentation)
 
 Run commands from the project root.
 
@@ -10,42 +10,42 @@ Run commands from the project root.
 
 ## Compile a C program that uses Metal
 
-[This example](../examples/metal/line_numbers.c) uses the GPU twice. MetalC first generates an arm64 program. That program then submits its own compute work to find the line number at every byte offset in a file, including the position at EOF.
+[This example](../examples/metal/line_numbers.c) uses the GPU twice. CMetal first generates an arm64 program. That program then submits its own compute work to find the line number at every byte offset in a file, including the position at EOF.
 
 ```sh
-make metal-lines METALC_MODE=--verify
+make metal-lines CMETAL_MODE=--verify
 ./build/metal-lines build/lines.metallib src/compiler.metal src/main.mm
 ```
 
-Apple's `metal` tool [builds the two shaders](https://developer.apple.com/documentation/metal/building-a-shader-library-by-precompiling-source-files) in [line_numbers.metal](../examples/metal/line_numbers.metal). MetalC compiles and links the host with `-std=c11 -O2 -fuse-ld=metal -framework Metal -framework Foundation -lobjc`. It calls the Objective-C runtime through typed function pointers. The C parser does not accept Objective-C syntax.
+Apple's `metal` tool [builds the two shaders](https://developer.apple.com/documentation/metal/building-a-shader-library-by-precompiling-source-files) in [line_numbers.metal](../examples/metal/line_numbers.metal). CMetal compiles and links the host with `-std=c11 -O2 -fuse-ld=metal -framework Metal -framework Foundation -lobjc`. It calls the Objective-C runtime through typed function pointers. The C parser does not accept Objective-C syntax.
 
 For a standalone version, embed the compiled shader library in the executable with [C23 `#embed`](language.md#embed-a-file). The host copies the bytes with [`dispatch_data_create`](https://developer.apple.com/documentation/dispatch/dispatch_data_create) and calls [`newLibraryWithData:error:`](https://developer.apple.com/documentation/metal/mtldevice/makelibrary%28data%3A%29?language=objc).
 
 ```sh
-make metal-lines-embedded METALC_MODE=--verify
+make metal-lines-embedded CMETAL_MODE=--verify
 ./build/metal-lines-embedded src/compiler.metal src/main.mm
 ```
 
-The program treats each LF byte as one line break, starts at line 1 and accepts up to 16 MiB per file. It checks every GPU result on the CPU before printing a summary. Run `make test-metal-host-metal` or Xcode’s `testMetalHost` to compare both hosts with Clang and all three MetalC optimization levels on empty, binary and multi-group inputs.
+The program treats each LF byte as one line break, starts at line 1 and accepts up to 16 MiB per file. It checks every GPU result on the CPU before printing a summary. Run `make test-metal-host-metal` or Xcode’s `testMetalHost` to compare both hosts with Clang and all three CMetal optimization levels on empty, binary and multi-group inputs.
 
 ## Boot a freestanding arm64 program
 
-MetalC can compile both sides of a small virtual machine. The [macOS host](../examples/boot/run.c) creates virtual CPUs using Apple’s [Hypervisor framework](https://developer.apple.com/documentation/Hypervisor). The [guest](../examples/boot/kernel.c) starts at EL1 with private stacks and shared RAM. It distributes 127-byte chunks of the compiler’s own Metal source across the cores and [counts line feeds and set bits](../examples/boot/scan.c) with Arm NEON.
+CMetal can compile both sides of a small virtual machine. The [macOS host](../examples/boot/run.c) creates virtual CPUs using Apple’s [Hypervisor framework](https://developer.apple.com/documentation/Hypervisor). The [guest](../examples/boot/kernel.c) starts at EL1 with private stacks and shared RAM. It distributes 127-byte chunks of the compiler’s own Metal source across the cores and [counts line feeds and set bits](../examples/boot/scan.c) with Arm NEON.
 
 ```sh
-make boot-run METALC_MODE=--verify CORES=4
+make boot-run CMETAL_MODE=--verify CORES=4
 ./build/boot build/kernel.elf 1
 xcrun dwarfdump --verify build/kernel.elf
 ```
 
 This requires an Apple silicon Mac with hardware virtualization available to the process. The Make target builds an ad hoc signed host with the [Hypervisor entitlement](../examples/boot/hypervisor.plist) and a separate static ELF64 guest. It starts no background service. Use the included loader for your own test images. It has a 15-second watchdog and a small console interface.
 
-Use `make test-boot-metal` or Xcode’s `testFreestanding` to compare MetalC with the Apple SDK host. If `ld.lld` is installed, the test also builds an independent Clang ELF guest. Run `make fetch-zlib` beforehand to add a guest that decompresses an embedded stream using six unmodified zlib sources in `Z_SOLO` mode. For the loader contract and limits see [Link a freestanding ELF image](#link-a-freestanding-elf-image).
+Use `make test-boot-metal` or Xcode’s `testFreestanding` to compare CMetal with the Apple SDK host. If `ld.lld` is installed, the test also builds an independent Clang ELF guest. Run `make fetch-zlib` beforehand to add a guest that decompresses an embedded stream using six unmodified zlib sources in `Z_SOLO` mode. For the loader contract and limits see [Link a freestanding ELF image](#link-a-freestanding-elf-image).
 
 ## Link a freestanding ELF image
 
 ```sh
-./build/metalc --verify --emit-elf build/kernel.elf --image-base=0x40000000 \
+./build/cmetal --verify --emit-elf build/kernel.elf --image-base=0x40000000 \
     -O2 -std=c23 -g --embed-dir=src examples/boot/kernel.c examples/boot/scan.c
 ```
 

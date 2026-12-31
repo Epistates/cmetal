@@ -149,9 +149,9 @@ class SourceStore {
             "typedef char *va_list;\n"
             "#if __STDC_VERSION__ >= 202311L\n"
             "#define __STDC_VERSION_STDARG_H__ 202311L\n"
-            "#define va_start(ap,...) ((void)((ap) = __metalc_va_start()))\n"
-            "#else\n#define va_start(ap,last) ((void)((ap) = __metalc_va_start(last)))\n#endif\n"
-            "#define va_arg(ap,T) __metalc_va_arg(T, (ap))\n"
+            "#define va_start(ap,...) ((void)((ap) = __cmetal_va_start()))\n"
+            "#else\n#define va_start(ap,last) ((void)((ap) = __cmetal_va_start(last)))\n#endif\n"
+            "#define va_arg(ap,T) __cmetal_va_arg(T, (ap))\n"
             "#define va_copy(dst,src) ((void)((dst) = (src)))\n"
             "#define va_end(ap) ((void)(ap))\n"},
         {"stdio.h", stdioHeader},

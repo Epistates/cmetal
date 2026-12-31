@@ -535,7 +535,7 @@ def computed_goto():
     unit = ROOT / "tests/threaded.c"
     for tool in (CLANG, CLANG + ["-O2"], CC + ["-O0"], CC + ["-O1", "-g"]):
         # Apple's Clang at -O0 can skip stackrestore on the indirect
-        # back edge. Stress stack reuse separately on both MetalC passes.
+        # back edge. Stress stack reuse separately on both CMetal passes.
         stress = ["-DSCOPE_JUMPS=2048"] if tool[0] == CC[0] else []
         run(*tool, "-std=gnu99", *stress, "-c", unit, "-o", "threaded.o")
         run(*CLANG, "threaded.o", "-o", "threaded")

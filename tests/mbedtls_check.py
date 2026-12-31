@@ -49,22 +49,22 @@ def exports(a):
     return Counter(n for n in names.splitlines() if n.startswith(b"_"))
 
 
-def build(src, work, metalc):
+def build(src, work, cmetal):
     files, flags, libs = plan(src)
-    native, metal = work / "clang", work / "metalc"
+    native, metal = work / "clang", work / "cmetal"
     native.mkdir()
     # Keep include search paths relative to library/ in both builds.
-    run([*metalc, "--batch-size", "32", "--outdir", metal, *flags, *files],
+    run([*cmetal, "--batch-size", "32", "--outdir", metal, *flags, *files],
         src / "library", timeout=600)
     for file in files:
         run([*CLANG, "-O2", *flags, "-c", file, "-o", native / file.with_suffix(".o").name],
             src / "library")
-    for out, compiler in ((native, [*CLANG, "-O2"]), (metal, metalc)):
+    for out, compiler in ((native, [*CLANG, "-O2"]), (metal, cmetal)):
         run([*compiler, "-Iinclude", "-D_FILE_OFFSET_BITS=64", "-c", "programs/test/selftest.c",
              "-o", out / "selftest.o"], src, timeout=180)
     for name, members in libs.items():
         run(["xcrun", "libtool", "-static", "-D", "-o", name, *members], native)
-        run([*metalc, "--emit-archive", name, *members], metal)
+        run([*cmetal, "--emit-archive", name, *members], metal)
         expected = exports(native / name)
         actual = exports(metal / name)
         if not expected or actual != expected:
@@ -82,8 +82,8 @@ def main():
     src = Path(os.getenv("MBEDTLS_SRC", ROOT / "build/upstream/mbedtls-2.28.9")).resolve()
     if not (src / "programs/test/selftest.c").is_file():
         parser.error(f"Missing Mbed TLS 2.28.9 at {src}. Run make fetch-mbedtls or set MBEDTLS_SRC.")
-    cc = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
-    with tempfile.TemporaryDirectory(prefix="metalc-mbedtls-") as directory:
+    cc = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
+    with tempfile.TemporaryDirectory(prefix="cmetal-mbedtls-") as directory:
         work = Path(directory)
         builds = build(src, work, [cc, "--verify" if args.verify else "--cpu"])
         expected = None

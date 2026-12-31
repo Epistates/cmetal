@@ -76,14 +76,14 @@ def main():
     mode.add_argument("--cpu", action="store_true")
     comparison = parser.add_mutually_exclusive_group()
     comparison.add_argument("--baseline", type=Path,
-                            help="compare -O1 against an earlier MetalC executable running its CPU passes")
+                            help="compare -O1 against an earlier CMetal executable running its CPU passes")
     comparison.add_argument("--tail-calls", action="store_true",
                             help="compare -O1 with and without sibling call optimization")
     comparison.add_argument("--levels", action="store_true", help="compare -O1 and -O2")
     args = parser.parse_args()
-    cc = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
+    cc = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
     compiler = [cc, "--verify" if args.verify else "--cpu"]
-    with tempfile.TemporaryDirectory(prefix="metalc-size-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cmetal-size-") as tmp:
         baseline = [args.baseline.resolve(), "--cpu"] if args.baseline else compiler
         options = ([], []) if args.baseline else (["-fno-jump-tables"], ["-fjump-tables"])
         headings = "    old     new" if args.baseline else "   tree   table"

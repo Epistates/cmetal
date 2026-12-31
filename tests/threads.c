@@ -1,4 +1,4 @@
-// Exercise the C11 API through MetalC and Apple Clang with the same
+// Exercise the C11 API through CMetal and Apple Clang with the same
 // header. Results depend on synchronization events, never elapsed time.
 #include <threads.h>
 #include <stdio.h>

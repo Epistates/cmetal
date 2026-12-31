@@ -146,18 +146,18 @@ inline constexpr char selectHeader[] = R"c(#pragma once
 #define FD_SETSIZE 1024
 #endif
 typedef struct fd_set { int fds_bits[(FD_SETSIZE+31)/32]; } fd_set;
-static inline void __metalc_fd_set(int fd,fd_set *set) {
+static inline void __cmetal_fd_set(int fd,fd_set *set) {
     if ((unsigned)fd < FD_SETSIZE) set->fds_bits[fd/32] |= 1u << (fd%32);
 }
-static inline void __metalc_fd_clr(int fd,fd_set *set) {
+static inline void __cmetal_fd_clr(int fd,fd_set *set) {
     if ((unsigned)fd < FD_SETSIZE) set->fds_bits[fd/32] &= ~(1u << (fd%32));
 }
-static inline int __metalc_fd_isset(int fd,const fd_set *set) {
+static inline int __cmetal_fd_isset(int fd,const fd_set *set) {
     return (unsigned)fd < FD_SETSIZE && (set->fds_bits[fd/32] & (1u << (fd%32)));
 }
-#define FD_SET(n,s) __metalc_fd_set((n),(s))
-#define FD_CLR(n,s) __metalc_fd_clr((n),(s))
-#define FD_ISSET(n,s) __metalc_fd_isset((n),(s))
+#define FD_SET(n,s) __cmetal_fd_set((n),(s))
+#define FD_CLR(n,s) __cmetal_fd_clr((n),(s))
+#define FD_ISSET(n,s) __cmetal_fd_isset((n),(s))
 #define FD_ZERO(s) ((void)(*(s) = (fd_set){0}))
 #define FD_COPY(a,b) ((void)(*(b) = *(a)))
 int select(int,fd_set *restrict,fd_set *restrict,fd_set *restrict,struct timeval *restrict);
@@ -477,8 +477,8 @@ typedef struct dispatch_queue_s *dispatch_queue_t;
 // The C subset supports the copying overload with a null destructor.
 // The opaque type deliberately exposes no block invocation ABI.
 #define DISPATCH_DATA_DESTRUCTOR_DEFAULT ((void *)0)
-struct __metalc_dispatch_destructor;
-dispatch_data_t dispatch_data_create(const void *, size_t, dispatch_queue_t, struct __metalc_dispatch_destructor *);
+struct __cmetal_dispatch_destructor;
+dispatch_data_t dispatch_data_create(const void *, size_t, dispatch_queue_t, struct __cmetal_dispatch_destructor *);
 size_t dispatch_data_get_size(dispatch_data_t);
 typedef unsigned long long dispatch_time_t;
 #define DISPATCH_TIME_NOW 0ull

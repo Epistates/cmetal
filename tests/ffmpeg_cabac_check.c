@@ -8,9 +8,9 @@
 typedef int (*Step)(CABACContext *, uint8_t *);
 int portable_step(CABACContext *, uint8_t *);
 int clang_step(CABACContext *, uint8_t *);
-int metalc0_step(CABACContext *, uint8_t *);
-int metalc1_step(CABACContext *, uint8_t *);
-static Step steps[] = { portable_step, clang_step, metalc0_step, metalc1_step };
+int cmetal0_step(CABACContext *, uint8_t *);
+int cmetal1_step(CABACContext *, uint8_t *);
+static Step steps[] = { portable_step, clang_step, cmetal0_step, cmetal1_step };
 
 static uint32_t next(uint32_t *state) {
     *state = *state * 1664525u + 1013904223u;

@@ -8,7 +8,7 @@ from .harness import CC, CLANG, MODE, ROOT, run, source, worker_for_test
 
 def smoke():
     version = run(*CC, "--version").stdout
-    assert re.fullmatch(r"metalc \d+\.\d+\.\d+(?:-[a-z0-9.-]+)? \(arm64-apple-macos\)\n", version), version
+    assert re.fullmatch(r"cmetal \d+\.\d+\.\d+(?:-[a-z0-9.-]+)? \(arm64-apple-macos\)\n", version), version
     primes = ROOT / "examples/primes"
     run(*CC, primes / "main.c", primes / "prime.c", "-o", "primes")
     assert run("./primes").stdout == "2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 53 59 61 67 71 73 79 83 89 97\n"

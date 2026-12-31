@@ -298,7 +298,7 @@ inline uint read32(DEV const uchar *where) {
 // offsets. DW_FORM_ref4 remains relative to its own unit.
 inline void debugOffsets(DEV uchar *info, DEV const Fragment *abbrev) {
     write32(info + 6, abbrev[0].start);
-    uint at = 11 + 1 + sizeof("metalc") + 2;
+    uint at = 11 + 1 + sizeof("cmetal") + 2;
     for (uint name = 0; name < 2; ++name) while (info[at++]) {}
     write32(info + at, abbrev[2].start);
     write32(info + at + 12, abbrev[3].start);

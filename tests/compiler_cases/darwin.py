@@ -62,7 +62,7 @@ def native_driver():
     later.write_text("int later(void){return typo;}\n")
     run(*CC, "-c", "--batch-size", "1", good, later, fails=True)
     assert saved.read_text() == "#define MARK 4\n"
-    assert not Path("later.o").exists() and not list(out.glob(".metalc.*"))
+    assert not Path("later.o").exists() and not list(out.glob(".cmetal.*"))
     for args in ([obj, "-o", obj], [main, lib, "-o", lib], ["-c", lib],
                  ["--outdir", out, main, "-o", obj], ["--emit-archive", lib, "-lz", main],
                  ["--emit-archive", lib, lib], ["-framework", "-o", main]):
@@ -331,7 +331,7 @@ def c11_threads():
 #include <time.h>
 #include <threads.h>
 #include <threads.h>
-#ifdef __METALC__
+#ifdef __CMETAL__
 # if defined(__STDC_NO_THREADS__) || !__has_include(<threads.h>)
 #  error threads should be available
 # endif

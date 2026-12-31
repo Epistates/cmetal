@@ -422,7 +422,7 @@ def integer_headers():
                   ULLONG_MAX="unsigned long long", UINTPTR_MAX="unsigned long", UINTMAX_MAX="unsigned long",
                   SIZE_MAX="unsigned long")
     # Type checks distinguish long from long long even at the same width.
-    # Have Clang check the SDK and MetalC's expanded headers independently.
+    # Have Clang check the SDK and CMetal's expanded headers independently.
     types = {**aliases, **values}
     probes = source("types.c", includes + "".join(
         f"_Static_assert(__builtin_types_compatible_p(__typeof__({expr}), {t}), \"{expr}\");\n"
@@ -431,7 +431,7 @@ def integer_headers():
     run(*CC, "-c", probes, "-o", "types.o")
     run(*CLANG, "-std=c11", "-fsyntax-only", probes, "types_expanded.c")
 
-    # Compile all declarations and initializers with MetalC. The harness
+    # Compile all declarations and initializers with CMetal. The harness
     # uses the SDK's constants, including the full unsigned 64-bit range.
     checks = "".join(f"extern {name} *type{i}; extern {t} *type{i};\n"
                      for i, (name, t) in enumerate(aliases.items()))

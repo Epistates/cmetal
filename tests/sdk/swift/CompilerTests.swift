@@ -1,14 +1,14 @@
 import Foundation
-import MetalC
+import CMetal
 import XCTest
 
 final class CompilerTests: XCTestCase {
     private func compiler() throws -> Compiler {
-        switch ProcessInfo.processInfo.environment["METALC_SDK_MODE"] ?? "--cpu" {
+        switch ProcessInfo.processInfo.environment["CMETAL_SDK_MODE"] ?? "--cpu" {
         case "--cpu": return try Compiler(mode: .cpu)
         case "--verify": return try Compiler(mode: .verify)
         case "--metal": return try Compiler(mode: .metal)
-        default: throw CompilerError.invalidArgument("Invalid METALC_SDK_MODE")
+        default: throw CompilerError.invalidArgument("Invalid CMETAL_SDK_MODE")
         }
     }
 
@@ -25,9 +25,9 @@ final class CompilerTests: XCTestCase {
         XCTAssertEqual(first.object, second.object)
         XCTAssertEqual(first.pipelineCount, second.pipelineCount)
         XCTAssertEqual(second.bufferAllocations, 0)
-        let mode = ProcessInfo.processInfo.environment["METALC_SDK_MODE"] ?? "--cpu"
+        let mode = ProcessInfo.processInfo.environment["CMETAL_SDK_MODE"] ?? "--cpu"
         XCTAssertEqual(first.pipelineCount == 0, mode == "--cpu")
-        print("MetalC Swift \(mode) | \(second.pipelineCount) pipelines | \(second.bufferAllocations) new buffers")
+        print("CMetal Swift \(mode) | \(second.pipelineCount) pipelines | \(second.bufferAllocations) new buffers")
     }
 
     func testVirtualRootAndFileDriver() throws {
@@ -98,15 +98,15 @@ final class CompilerTests: XCTestCase {
         let session = try compiler()
         XCTAssertEqual(try session.compile(source).object, bytes)
         let env = ProcessInfo.processInfo.environment
-        if env["METALC_SDK_MODE"] == "--verify" {
+        if env["CMETAL_SDK_MODE"] == "--verify" {
             // Exercise the production Metal-only path with a session-local
             // setting, independently of the verifier's environment default.
-            let archive = env["METALC_BINARY_ARCHIVE"].flatMap { $0.isEmpty ? nil : Compiler.Archive.file($0) }
+            let archive = env["CMETAL_BINARY_ARCHIVE"].flatMap { $0.isEmpty ? nil : Compiler.Archive.file($0) }
             let metal = try Compiler(mode: .metal, archive: archive ?? .disabled)
             let result = try metal.compile(source)
             XCTAssertEqual(result.object, bytes)
             XCTAssertGreaterThan(result.pipelineCount, 0)
-            XCTAssertEqual(ProcessInfo.processInfo.environment["METALC_BINARY_ARCHIVE"], env["METALC_BINARY_ARCHIVE"])
+            XCTAssertEqual(ProcessInfo.processInfo.environment["CMETAL_BINARY_ARCHIVE"], env["CMETAL_BINARY_ARCHIVE"])
         }
         let other = try Compiler(mode: .cpu, archive: .file("ignored-on-cpu.metallib"))
         XCTAssertEqual(try other.compile(source).object, bytes)

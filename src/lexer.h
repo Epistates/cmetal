@@ -282,17 +282,17 @@ MC_NOINLINE inline uint reservedKeyword(DEV const uchar *s, uint length) {
     KEY("alignof__", AlignOf);
     KEY("volatile__", Volatile);
     KEY("volatile", Volatile);
-    KEY("metalc_atomic_load", AtomicLoad);
-    KEY("metalc_atomic_store", AtomicStore);
-    KEY("metalc_atomic_exchange", AtomicExchange);
-    KEY("metalc_atomic_add", AtomicAdd);
-    KEY("metalc_atomic_sub", AtomicSub);
-    KEY("metalc_atomic_and", AtomicAnd);
-    KEY("metalc_atomic_or", AtomicOr);
-    KEY("metalc_atomic_xor", AtomicXor);
-    KEY("metalc_atomic_cas", AtomicCAS);
-    KEY("metalc_atomic_fence", AtomicFence);
-    KEY("metalc_atomic_is_lock_free", AtomicLockFree);
+    KEY("cmetal_atomic_load", AtomicLoad);
+    KEY("cmetal_atomic_store", AtomicStore);
+    KEY("cmetal_atomic_exchange", AtomicExchange);
+    KEY("cmetal_atomic_add", AtomicAdd);
+    KEY("cmetal_atomic_sub", AtomicSub);
+    KEY("cmetal_atomic_and", AtomicAnd);
+    KEY("cmetal_atomic_or", AtomicOr);
+    KEY("cmetal_atomic_xor", AtomicXor);
+    KEY("cmetal_atomic_cas", AtomicCAS);
+    KEY("cmetal_atomic_fence", AtomicFence);
+    KEY("cmetal_atomic_is_lock_free", AtomicLockFree);
     KEY("atomic_load_n", GnuLoad);
     KEY("atomic_store_n", GnuStore);
     KEY("atomic_exchange_n", GnuExchange);
@@ -317,11 +317,11 @@ MC_NOINLINE inline uint reservedKeyword(DEV const uchar *s, uint length) {
     KEY("real", RealPart);
     KEY("imag__", ImagPart);
     KEY("imag", ImagPart);
-    KEY("metalc_va_start", VaStart);
-    KEY("metalc_va_arg", VaArg);
-    KEY("metalc_fpclassify", ClassifyReal);
-    KEY("metalc_signbit", RealSign);
-    KEY("metalc_neon", NeonBuiltin);
+    KEY("cmetal_va_start", VaStart);
+    KEY("cmetal_va_arg", VaArg);
+    KEY("cmetal_fpclassify", ClassifyReal);
+    KEY("cmetal_signbit", RealSign);
+    KEY("cmetal_neon", NeonBuiltin);
     KEY("func__", FuncName);
     KEY("FUNCTION__", FuncName);
     return Ident;
@@ -394,10 +394,10 @@ MC_NOINLINE inline Token lexWord(DEV const uchar *src, uint pos, uint kind, uint
         // The math header's special values are constant expressions.
         // Do not generate arithmetic that would raise FP exceptions.
         if (kind == Ident && src[pos] == '_' && (len == 12 || len == 13)) {
-            if (matches(src + pos, len, "__metalc_inff")) return Token{Number, pos, 0x7f800000u, 0, 0, FloatType};
-            if (matches(src + pos, len, "__metalc_nanf")) return Token{Number, pos, 0x7fc00000u, 0, 0, FloatType};
-            if (matches(src + pos, len, "__metalc_inf")) return Token{Number, pos, 0, 0, 0x7ff00000u, DoubleType};
-            if (matches(src + pos, len, "__metalc_infl")) return Token{Number, pos, 0, 0, 0x7ff00000u, LongDoubleType};
+            if (matches(src + pos, len, "__cmetal_inff")) return Token{Number, pos, 0x7f800000u, 0, 0, FloatType};
+            if (matches(src + pos, len, "__cmetal_nanf")) return Token{Number, pos, 0x7fc00000u, 0, 0, FloatType};
+            if (matches(src + pos, len, "__cmetal_inf")) return Token{Number, pos, 0, 0, 0x7ff00000u, DoubleType};
+            if (matches(src + pos, len, "__cmetal_infl")) return Token{Number, pos, 0, 0, 0x7ff00000u, LongDoubleType};
         }
         if (kind == Ident) {
             uint k = keyword(src + pos, len);

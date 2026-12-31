@@ -419,7 +419,7 @@ def c11_library():
 #include <time.h>
 #include <unistd.h>
 #include <wchar.h>
-#ifdef __METALC__
+#ifdef __CMETAL__
 #include <uchar.h>
 #endif
 _Static_assert(_Generic((max_align_t)1, long double:1, default:0), "maximum alignment type");

@@ -25,7 +25,7 @@ CASES = (
 )
 
 # These single-file programs also build directly with Apple Clang and
-# MetalC and have platform-independent stdout under the default options.
+# CMetal and have platform-independent stdout under the default options.
 DIRECT = (
     "00_assignment", "01_comment", "02_printf", "04_for", "05_array", "06_case", "07_function",
     "08_while", "09_do_while", "10_pointer", "11_precedence", "12_hashdefine", "13_integer_literals",
@@ -130,7 +130,7 @@ def direct_tests(tests, base, compiler):
     # the compiler build. Submit all source files in one driver invocation.
     cases = DIRECT + CLANG_OUTPUT
     reference = {}
-    for label, tool in (("clang", [*CLANG, "-w", "-O0"]), ("metalc", compiler)):
+    for label, tool in (("clang", [*CLANG, "-w", "-O0"]), ("cmetal", compiler)):
         work = base / label / "direct-tests"
         work.mkdir()
         programs = cases
@@ -158,8 +158,8 @@ def direct_tests(tests, base, compiler):
                 raise AssertionError(f"{label} output mismatch in {name}")
             if name not in CLANG_OUTPUT and output.stdout != (tests / (name + ".expect")).read_bytes():
                 raise AssertionError(f"{label} and upstream output differ in {name}")
-    print(f"ok   {len(cases)} programs compiled directly by MetalC and Clang, {len(DIRECT)} also match upstream bytes")
-    print(f"ok   {len(UPSTREAM_ONLY)} additional MetalC programs match upstream expectations")
+    print(f"ok   {len(cases)} programs compiled directly by CMetal and Clang, {len(DIRECT)} also match upstream bytes")
+    print(f"ok   {len(UPSTREAM_ONLY)} additional CMetal programs match upstream expectations")
 
 
 def thread_tests(tests, base, compiler):
@@ -167,7 +167,7 @@ def thread_tests(tests, base, compiler):
     # The two halves of each upstream program use the same source file.
     work = base / "thread-tests"
     work.mkdir()
-    tools = {"clang": [*CLANG, "-w", "-O0"], "metalc": compiler}
+    tools = {"clang": [*CLANG, "-w", "-O0"], "cmetal": compiler}
     for name in ("146_tls_extern", "147_tls_shared"):
         src = tests / (name + ".c")
         expected = (tests / (name + ".expect")).read_bytes()
@@ -191,16 +191,16 @@ def thread_tests(tests, base, compiler):
 
 
 def validate(src, base, compiler):
-    clang, metalc = base / "clang", base / "metalc"
+    clang, cmetal = base / "clang", base / "cmetal"
     build(src, clang, [*CLANG, "-O2"])
-    build(src, metalc, compiler)
-    equal(clang / "tccdefs_.h", metalc / "tccdefs_.h")
+    build(src, cmetal, compiler)
+    equal(clang / "tccdefs_.h", cmetal / "tccdefs_.h")
     print(f"ok   TinyCC generator, {len(SOURCES)} files, libtcc.a and single-file build", flush=True)
 
     expected, options = bootstrap(src, clang)
-    actual, flags = bootstrap(src, metalc)
+    actual, flags = bootstrap(src, cmetal)
     for path in ("libtcc1.a", "tcc-self.o", "second/tcc", "third/tcc", "tcctest"):
-        equal(clang / path, metalc / path)
+        equal(clang / path, cmetal / path)
     run(clang, *CLANG, "-I.", "-I", src, "-w", "-O0", "-std=gnu99", "-fno-omit-frame-pointer",
         src / "tests/tcctest.c", "-o", "direct")
     reference = run(clang, "./direct").stdout
@@ -215,12 +215,12 @@ def validate(src, base, compiler):
         obj = name + ".o"
         run(tests, clang / "tcc", *options, "-w", "-c", name + ".c", "-o", clang / obj)
         compile_flags = [] if name == "03_struct" else ["-w"]
-        result = run(tests, metalc / "tcc", *flags, *compile_flags, "-c", name + ".c", "-o", metalc / obj)
-        equal(clang / obj, metalc / obj)
-        run(metalc, "./tcc", *flags, obj, "-o", name)
-        native(metalc / name)
+        result = run(tests, cmetal / "tcc", *flags, *compile_flags, "-c", name + ".c", "-o", cmetal / obj)
+        equal(clang / obj, cmetal / obj)
+        run(cmetal, "./tcc", *flags, obj, "-o", name)
+        native(cmetal / name)
         # Test 137 declares void main(void) and leaves the status unspecified.
-        output = run(metalc, metalc / name, allow_void=name == "137_funcall_struct_args")
+        output = run(cmetal, cmetal / name, allow_void=name == "137_funcall_struct_args")
         if output.stderr or result.stderr + output.stdout != (tests / (name + ".expect")).read_bytes():
             raise AssertionError(f"TinyCC output mismatch in {name}")
     print(f"ok   {len(CASES)} upstream programs, identical objects and expected output including arm64 assembly")
@@ -238,14 +238,14 @@ def main():
     src = Path(os.getenv("TINYCC_SRC", ROOT / "build/upstream" / ("tinycc-" + REV))).resolve()
     if not (src / "tests/tcctest.c").is_file():
         parser.error("Run make fetch-tinycc or set TINYCC_SRC to a TinyCC checkout")
-    compiler = [Path(os.getenv("METALC", ROOT / "build/metalc")).resolve(), args.mode]
-    print(f"Testing {src} with metalc {compiler[1]}", flush=True)
+    compiler = [Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve(), args.mode]
+    print(f"Testing {src} with cmetal {compiler[1]}", flush=True)
     if args.keep:
         base = Path(tempfile.mkdtemp(prefix="tinycc-", dir=ROOT / "build"))
         print(f"Keeping bootstrap products in {base}", flush=True)
         validate(src, base, compiler)
     else:
-        with tempfile.TemporaryDirectory(prefix="metalc-tinycc-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="cmetal-tinycc-") as tmp:
             validate(src, Path(tmp), compiler)
 
 

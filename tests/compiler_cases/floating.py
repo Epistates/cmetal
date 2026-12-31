@@ -169,7 +169,7 @@ int main(void) {
 }
 """)
     run(*CLANG, "-fno-builtin", unit, "-o", "math_ref")
-    # Darwin's fpclassify header calls a runtime function. MetalC's
+    # Darwin's fpclassify header calls a runtime function. CMetal's
     # classification builtins can also be evaluated in static storage.
     static = source("math_static.c", unit.read_text().replace("int folded[]", "static int folded[]"))
     run(*CC, static, "-o", "math_mc")
@@ -393,7 +393,7 @@ int main(void) {
         for b in (callee, "real_callee.o"):
             run(*CLANG, "-O2", a, b, "-o", "real_abi")
             assert run("./real_abi").stdout == "51.50 8.25 5.50\n"
-    print("ok   mixed Clang/MetalC FP register banks, nested homogeneous aggregates, stack spills and variadics")
+    print("ok   mixed Clang/CMetal FP register banks, nested homogeneous aggregates, stack spills and variadics")
 
 
 def half_precision():
@@ -436,7 +436,7 @@ H variadic(int n, ...) {
     return a + (H)b;
 }
 unsigned classify(H a) {
-#ifdef __METALC__
+#ifdef __CMETAL__
     int kind = isnan(a) ? 1 : isinf(a) ? 2 : !a ? 3 : isnormal(a) ? 4 : 5;
     return kind + (signbit(a) ? 8 : 0);
 #else

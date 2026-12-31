@@ -25,7 +25,7 @@ typedef void (*Drain)(id, SEL);
 int main(void) {
     Class c = objc_getClass("NSString");
     SEL make = sel_registerName("stringWithUTF8String:");
-    if (c == Nil || c != objc_lookUpClass("NSString") || objc_lookUpClass("NoSuchMetalCClass") ||
+    if (c == Nil || c != objc_lookUpClass("NSString") || objc_lookUpClass("NoSuchCMetalClass") ||
         strcmp(class_getName(c), "NSString") || strcmp(sel_getName(make), "stringWithUTF8String:") ||
         !sel_isEqual(make, sel_registerName(sel_getName(make)))) return 1;
     Class meta = object_getClass((id)c);
@@ -64,7 +64,7 @@ def inputs(folder):
 
 
 def check(folder, mode):
-    cc = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
+    cc = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
     sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
     lib = folder / "scan test.metallib"
     subprocess.run(["/bin/sh", ROOT / "scripts/metal-tool.sh", "metal", "-std=metal3.0",
@@ -122,5 +122,5 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--cpu", dest="mode", action="store_const", const="--cpu")
     modes.add_argument("--verify", dest="mode", action="store_const", const="--verify")
-    with tempfile.TemporaryDirectory(prefix="metalc-host-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cmetal-host-") as tmp:
         check(Path(tmp), parser.parse_args().mode)

@@ -286,7 +286,7 @@ def diagnostics():
         ("int f(void){const char lock=0;__atomic_clear(&lock,3);return 0;}", "modifiable lvalue"),
         ("int f(void){int arr[2];return __atomic_load_n(&arr,5)!=0;}", "incompatible"),
         ("struct A{int a;};int f(void){struct A a;return __atomic_load_n(&a,0);}", "incompatible"),
-        ("int f(void){return __metalc_atomic_cas(1);}", "wrong number"),
+        ("int f(void){return __cmetal_atomic_cas(1);}", "wrong number"),
         ("int f(void){_Atomic(const int) x;return 1;}", "incompatible"),
         ("inline int a;", "inline requires"),
         ("extern inline int b[3];", "inline requires"),

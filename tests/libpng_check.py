@@ -167,7 +167,7 @@ def build(root, src, zsrc, cc, mode):
         tag = "neon" if arm else "portable"
         sources = plain + (neon if arm else []) + compression
         options = [*flags, "-DPNG_ARM_NEON_OPT=" + ("2" if arm else "0")]
-        for name, compiler in (("clang", CLANG), ("metalc", [cc, mode])):
+        for name, compiler in (("clang", CLANG), ("cmetal", [cc, mode])):
             work = root / f"{name}-{tag}"
             work.mkdir()
             archive = work / "libpng-z.a"
@@ -183,7 +183,7 @@ def build(root, src, zsrc, cc, mode):
                 expected = exports
             if not exports or exports != expected:
                 raise SystemExit(f"{name}-{tag} export mismatch: {set(exports) ^ set(expected)}")
-            if name == "metalc" and arm:
+            if name == "cmetal" and arm:
                 listing = run("xcrun", "otool", "-tv", archive)
                 for mnemonic in (b"ld3.16b", b"ld3r.8b", b"ld4.2s", b"st3.8b", b"st4.s",
                                  b"uaddl.8h", b"uabdl.8h", b"uhadd.8b", b"xtn.8b"):
@@ -191,7 +191,7 @@ def build(root, src, zsrc, cc, mode):
             if arm:
                 run(*compiler, *options, "-c", *drivers, cwd=work)
                 objects[name] = work
-            if name == "metalc":
+            if name == "cmetal":
                 print(f"ok   libpng and zlib {tag}, {len(sources)} sources and {len(exports)} exports", flush=True)
     clients = []
     for (library, arm), archive in archives.items():
@@ -226,9 +226,9 @@ def main():
     zsrc = Path(os.getenv("ZLIB_SRC", UPSTREAM / "zlib-1.3.1")).resolve()
     if not (src / "pngtest.c").is_file() or not (zsrc / "zlib.h").is_file():
         parser.error("Run make fetch-libpng or set LIBPNG_SRC and ZLIB_SRC")
-    cc = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
+    cc = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
     print(f"Testing {src} with {cc.name} {args.mode}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="metalc-png-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cmetal-png-") as tmp:
         build(Path(tmp), src, zsrc, cc, args.mode)
 
 

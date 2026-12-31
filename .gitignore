@@ -8,6 +8,7 @@
 .DS_Store
 DerivedData/
 xcuserdata/
+*.xcodeproj/project.xcworkspace/
 *.xcuserstate
 __pycache__/
 *.py[cod]

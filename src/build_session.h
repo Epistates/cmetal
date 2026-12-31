@@ -117,7 +117,7 @@ inline int client(int argc, char **argv) {
 struct Directory {
     fs::path path;
     Directory() {
-        char name[] = "/private/tmp/metalc-build.XXXXXX";
+        char name[] = "/private/tmp/cmetal-build.XXXXXX";
         if (!mkdtemp(name)) throw systemError("cannot create build session directory");
         path = name;
     }
@@ -153,7 +153,7 @@ struct Request {
         directory = packet.c_str();
         if (directory.empty() || directory[0] != '/' || chdir(directory.c_str()))
             throw std::runtime_error("cannot enter compiler working directory " + directory);
-        std::vector<const char *> argv = {"metalc"};
+        std::vector<const char *> argv = {"cmetal"};
         for (size_t pos = directory.size(); pos < length;) {
             const char *arg = packet.c_str() + pos + 1;
             argv.push_back(arg);
@@ -164,7 +164,7 @@ struct Request {
         options.parse(int(argv.size()), argv.data(), true);
     }
     void error(const std::exception &e) const {
-        respond(channel.fd, 1, {}, std::string("metalc: error: ") + e.what() + "\n");
+        respond(channel.fd, 1, {}, std::string("cmetal: error: ") + e.what() + "\n");
     }
     bool independentObject() const {
         const auto &o = options;
@@ -263,16 +263,16 @@ inline pid_t startBuild(const Directory &dir, char **command) {
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> path(size);
     if (!size || _NSGetExecutablePath(path.data(), &size))
-        throw std::runtime_error("cannot locate metalc executable");
+        throw std::runtime_error("cannot locate cmetal executable");
     auto alias = dir.path / "cc";
     fs::create_symlink(fs::canonical(path.data()), alias);
     // CC has no spaces even when the original executable path does.
     std::string cc = "CC=" + alias.string();
-    std::string marker = "METALC_BUILD_CLIENT=" + alias.string();
+    std::string marker = "CMETAL_BUILD_CLIENT=" + alias.string();
     std::vector<char *> env;
     for (char **var = *_NSGetEnviron(); *var; ++var) {
         std::string_view entry(*var);
-        if (entry.rfind("CC=", 0) != 0 && entry.rfind("METALC_BUILD_CLIENT=", 0) != 0)
+        if (entry.rfind("CC=", 0) != 0 && entry.rfind("CMETAL_BUILD_CLIENT=", 0) != 0)
             env.push_back(*var);
     }
     env.push_back(cc.data());

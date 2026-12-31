@@ -126,14 +126,14 @@ def main():
     if not (src / "lib/zstd.h").is_file() or not (src / "tests/golden-compression").is_dir():
         parser.error(f"missing Zstandard source or test data at {src}. Run make fetch-zstd or set ZSTD_SRC.")
     files = sorted(p for p in (src / "lib").glob("*/*.c") if p.parent.name != "legacy")
-    cc = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
+    cc = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
     mode = "--verify" if args.verify else "--cpu"
     print(f"Testing {src} with {cc.name} {mode}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="metalc-zstd-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cmetal-zstd-") as tmp:
         root = Path(tmp)
         clang, expected = build(root / "clang", [*CLANG, "-std=c99", "-O2"], src, files)
-        metalc, actual = build(root / "metalc", [cc, mode, "--repeat", "2"], src, files)
-        listing = subprocess.check_output(["xcrun", "otool", "-tv", *metalc], timeout=60)
+        cmetal, actual = build(root / "cmetal", [cc, mode, "--repeat", "2"], src, files)
+        listing = subprocess.check_output(["xcrun", "otool", "-tv", *cmetal], timeout=60)
         if b"prfm" not in listing or b"pldl1keep" not in listing:
             raise SystemExit("missing Zstandard arm64 inline prefetch instructions")
         if not expected or actual != expected:
@@ -142,8 +142,8 @@ def main():
         oracle = root / "clang-clang"
         data = inputs(src)
         reference = None
-        for driver in ("clang", "metalc"):
-            for library, objects in (("clang", clang), ("metalc", metalc)):
+        for driver in ("clang", "cmetal"):
+            for library, objects in (("clang", clang), ("cmetal", cmetal)):
                 out = root / f"{driver}-{library}"
                 link(out, root / driver, objects)
                 results = check(out, oracle, src, data)

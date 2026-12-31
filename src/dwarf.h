@@ -171,7 +171,7 @@ inline void mapFunction(SourceIndex source, DEV const SourceDocument *docs, DEV 
 }
 
 inline uint infoHeader(SourceIndex s) {
-    return 11 + 1 + sizeof("metalc") + 2 + s.mainBytes + s.dirBytes + 4 + 8 + 4;
+    return 11 + 1 + sizeof("cmetal") + 2 + s.mainBytes + s.dirBytes + 4 + 8 + 4;
 }
 inline uint lineHeader(SourceIndex s) {
     return 10 + sizeof(lineParameters) + s.nameBytes + 3 * s.count + 1;
@@ -240,7 +240,7 @@ inline void writeUnit(DEV uint *out, DEV uint *sec, Unit u, DebugLayout d, Sourc
     info.word(d.infoBytes - 4);
     info.byte(4); info.byte(0); info.word(0); info.byte(8);
     info.byte(1);
-    for (uint i = 0; i < sizeof("metalc"); ++i) info.byte("metalc"[i]);
+    for (uint i = 0; i < sizeof("cmetal"); ++i) info.byte("cmetal"[i]);
     info.byte(0x0c); info.byte(0); // DW_LANG_C99
     info.copy(names, s.mainBytes);
     info.copy(names + s.nameBytes, s.dirBytes);

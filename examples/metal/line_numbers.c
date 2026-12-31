@@ -1,4 +1,4 @@
-// Build with make metal-lines. MetalC compiles this C file. Apple's metal
+// Build with make metal-lines. CMetal compiles this C file. Apple's metal
 // tool compiles line_numbers.metal. No Objective-C language mode is needed.
 #include <objc/message.h>
 #include <stdio.h>

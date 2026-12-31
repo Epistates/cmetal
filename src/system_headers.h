@@ -230,10 +230,10 @@ typedef struct __siginfo {
     long si_band;
     unsigned long __pad[7];
 } siginfo_t;
-typedef void (*__metalc_handler)(int);
-typedef void (*__metalc_sigaction)(int,siginfo_t *,void *);
+typedef void (*__cmetal_handler)(int);
+typedef void (*__cmetal_sigaction)(int,siginfo_t *,void *);
 struct sigaction {
-    union { __metalc_handler sa_handler; __metalc_sigaction sa_sigaction; };
+    union { __cmetal_handler sa_handler; __cmetal_sigaction sa_sigaction; };
     sigset_t sa_mask;
     int sa_flags;
 };
@@ -267,9 +267,9 @@ struct sigaction {
 #define MINSIGSTKSZ 32768
 int sigprocmask(int,const sigset_t *restrict,sigset_t *restrict);
 int sigaltstack(const stack_t *restrict,stack_t *restrict);
-#define SIG_DFL ((__metalc_handler)0)
-#define SIG_IGN ((__metalc_handler)1)
-#define SIG_ERR ((__metalc_handler)-1)
+#define SIG_DFL ((__cmetal_handler)0)
+#define SIG_IGN ((__cmetal_handler)1)
+#define SIG_ERR ((__cmetal_handler)-1)
 #define SIGINT 2
 #define SIGQUIT 3
 #define SIGABRT 6
@@ -284,7 +284,7 @@ int sigaddset(sigset_t *,int);
 int sigdelset(sigset_t *,int);
 int sigismember(const sigset_t *,int);
 int sigaction(int,const struct sigaction *,struct sigaction *);
-__metalc_handler signal(int,__metalc_handler);
+__cmetal_handler signal(int,__cmetal_handler);
 int raise(int);
 )c";
 

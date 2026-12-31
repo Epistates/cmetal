@@ -1,17 +1,21 @@
-# MetalC changelog
+# CMetal changelog
 
-## 0.2.0-dev
+## 0.2.0-rc.1
 
-Development work after the first source release candidate.
+First public source prerelease of [epistates/cmetal](https://github.com/epistates/cmetal). The earlier **MetalC** name appears in local development history.
 
-- [Archive preparation](docs/guide.md#precompile-metal-pipelines) is now a native `metalc --prepare-archive` command. The executable carries the pipeline manifest, tool selector and Metal IR. `make metal-archive` still uses the existing cache. The old Python archive script has been removed.
+- The compiler is now `./build/cmetal` and the Xcode schemes are `cmetal` and `cmetal-archive`. For local builds from before the rename, change `METALC_*` settings to `CMETAL_*`, the test driver override to `CMETAL` and the compiler macro to `__CMETAL__`. Rebuild the device archive on the destination Mac.
+- The SDK uses `import CMetal`, `<cmetal.h>`, `libcmetal` and the `cmetal_*` C symbols. Rebuild existing clients against this release. The Swift package lets Swift programs compile C source.
+- `make demo` and the Xcode `testQuickStart` case compile and link Fibonacci on Metal and verify the program output.
+
+- [Archive preparation](docs/guide.md#precompile-metal-pipelines) is now a native `cmetal --prepare-archive` command. The executable carries the pipeline manifest, tool selector and Metal IR. `make metal-archive` still uses the existing cache. The old Python archive script has been removed.
 - [C ABI 1 and a Swift package](docs/sdk.md) expose reusable sessions, in-memory Mach-O objects, file requests, diagnostics and work counts. `make sdk` builds the native libraries and local SwiftPM dependency.
 - `make test-sdk` exercises C and Swift clients. `make test-sdk-metal` compares GPU and CPU results. `make sdk-stats` checks object identity and reuse, and `make profile-sdk` separates first and resident requests.
 - Compiler regressions now live in [topic modules](tests/compiler_cases). The five [test groups](docs/testing.md#stop-or-repeat-a-compiler-test), command line, execution order and interrupt handling are unchanged.
 
 ## 0.1.0-rc.1
 
-First source release candidate for Apple silicon Macs. Start with the [build instructions](README.md#build-and-run).
+Earlier local candidate for Apple silicon Macs. The examples below use current names. Start with the [build instructions](README.md#build-and-run).
 
 ### Compiler
 

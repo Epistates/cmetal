@@ -5,20 +5,20 @@ import PackageDescription
 // Run "make sdk" after checkout to build the local, arm64 macOS binary
 // from the same C++ and Metal sources as the standalone CLI.
 let package = Package(
-    name: "MetalC",
+    name: "CMetal",
     platforms: [.macOS(.v13)],
     products: [
-        .library(name: "MetalC", targets: ["MetalC"])
+        .library(name: "CMetal", targets: ["CMetal"])
     ],
     targets: [
-        .binaryTarget(name: "CMetalC", path: "build/CMetalC.xcframework"),
+        .binaryTarget(name: "CMetalCore", path: "build/CMetalCore.xcframework"),
         .target(
-            name: "MetalC", dependencies: ["CMetalC"], path: "sdk/MetalC",
+            name: "CMetal", dependencies: ["CMetalCore"], path: "sdk/CMetal",
             linkerSettings: [
                 .linkedFramework("Foundation"), .linkedFramework("Metal"), .linkedLibrary("c++")
             ]
         ),
-        .executableTarget(name: "metalc-profile", dependencies: ["MetalC"], path: "examples/sdk/profile"),
-        .testTarget(name: "MetalCTests", dependencies: ["MetalC"], path: "tests/sdk/swift")
+        .executableTarget(name: "cmetal-profile", dependencies: ["CMetal"], path: "examples/sdk/profile"),
+        .testTarget(name: "CMetalTests", dependencies: ["CMetal"], path: "tests/sdk/swift")
     ]
 )

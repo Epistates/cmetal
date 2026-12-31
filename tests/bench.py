@@ -9,7 +9,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
+CC = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
 parser = argparse.ArgumentParser()
 parser.add_argument("--cpu", action="store_true")
 parser.add_argument("--functions", type=int, default=2048)
@@ -31,7 +31,7 @@ def sample(*args):
     start = None if options.stats else time.perf_counter()
     # An on-demand Metal translation can exceed two minutes on a busy
     # machine. It runs before the compiler's own measured intervals.
-    cold = args[0] == CC and "--cpu" not in args and not os.getenv("METALC_BINARY_ARCHIVE")
+    cold = args[0] == CC and "--cpu" not in args and not os.getenv("CMETAL_BINARY_ARCHIVE")
     result = subprocess.run(args, text=True, stderr=subprocess.PIPE, timeout=600 if cold else 120)
     elapsed = None if options.stats else (time.perf_counter() - start) * 1000
     if result.returncode:
@@ -136,7 +136,7 @@ def measure(files, batches, *flags):
     print(f"median warm compile, excluding I/O ({len(totals)} runs): {statistics.median(totals):.3f} ms")
 
 
-with tempfile.TemporaryDirectory(prefix="metalc-bench-") as tmp:
+with tempfile.TemporaryDirectory(prefix="cmetal-bench-") as tmp:
     os.chdir(tmp)
     files = []
     def boundary(index):

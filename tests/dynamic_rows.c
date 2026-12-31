@@ -1,4 +1,4 @@
-// Compile the two halves separately with MetalC and with Apple Clang.
+// Compile the two halves separately with CMetal and with Apple Clang.
 // No dimensions are passed implicitly in the Darwin calling convention.
 #include <stddef.h>
 #include <stdio.h>

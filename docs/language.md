@@ -1,6 +1,6 @@
 # C language support
 
-[MetalC](../README.md) · [All guides](../README.md#documentation)
+[CMetal](../README.md) · [All guides](../README.md#documentation)
 
 Run commands from the project root.
 
@@ -11,11 +11,11 @@ Run commands from the project root.
 
 ## Language boundary
 
-MetalC implements subsets of C99, C11, C17 and [C23](#use-c23). Treat it as a research compiler. For interoperability, put prototypes and type definitions in a common header and test the resulting calls against Clang.
+CMetal implements subsets of C99, C11, C17 and [C23](#use-c23). Treat it as a research compiler. For interoperability, put prototypes and type definitions in a common header and test the resulting calls against Clang.
 
 The default mode is `-std=c99`. Select `-std=c11` or `-std=c17` (`c18` is an alias) to set `__STDC_VERSION__` and enable prefixed Unicode literals and the corresponding header declarations. The GNU variants `gnu99`, `gnu11`, `gnu17` and `gnu23` also enable the GNU extensions described here. The last `-std` option takes precedence. Several later features including `_Generic`, `_Static_assert` and `_Thread_local` are accepted in all modes.
 
-In C11 and later modes the built-in headers expose `max_align_t`, `aligned_alloc`, `timespec_get`, `quick_exit` and `at_quick_exit`. The `noreturn` macro in `<stdnoreturn.h>` expands to `_Noreturn`. MetalC checks that the specifier applies to a function. A function so declared must never return to its caller. The compiler does not prove this property or remove code after such a call.
+In C11 and later modes the built-in headers expose `max_align_t`, `aligned_alloc`, `timespec_get`, `quick_exit` and `at_quick_exit`. The `noreturn` macro in `<stdnoreturn.h>` expands to `_Noreturn`. CMetal checks that the specifier applies to a function. A function so declared must never return to its caller. The compiler does not prove this property or remove code after such a call.
 
 | Supported | Details |
 | --- | --- |
@@ -31,11 +31,11 @@ In C11 and later modes the built-in headers expose `max_align_t`, `aligned_alloc
 | Assertions | `_Static_assert` and the `<assert.h>` spelling `static_assert` at file, block and record scope |
 | Source | ASCII identifiers, byte and `L`-prefixed wide literals, [Unicode literals](examples.md#utf-8-utf-16-and-utf-32-literals) in C11 and later modes, adjacent strings, `\u` and `\U` escapes encoded as UTF-8 in byte strings, line and block comments, file/line/column diagnostics |
 
-Use `static inline` for a helper private to a file. With external linkage, a body declared only with `inline` needs a separate external definition if called. An `extern inline` or a declaration without `inline` in the same translation unit makes the definition externally visible. MetalC checks the body and preserves external calls. Both `static` and `static inline` helpers can be inlined.
+Use `static inline` for a helper private to a file. With external linkage, a body declared only with `inline` needs a separate external definition if called. An `extern inline` or a declaration without `inline` in the same translation unit makes the definition externally visible. CMetal checks the body and preserves external calls. Both `static` and `static inline` helpers can be inlined.
 
 Known limits include the optional `_Imaginary` type, integer complex extensions, arbitrarily nested declarators, SIMD assembly and most GNU attributes. The compiler resolves file-scope names across the whole translation unit and emits zero on fallthrough. It assumes defined C behavior, including valid pointers and in-bounds accesses. String literals use read-only storage. Copy into a `char[]` or `wchar_t[]` before modifying text.
 
-A file containing only declarations produces an object with no definitions. MetalC enforces the following resource limits.
+A file containing only declarations produces an object with no definitions. CMetal enforces the following resource limits.
 
 | Resource | Limit |
 | --- | --- |
@@ -116,9 +116,9 @@ int larger(int x, int y) {
 }
 ```
 
-The last expression statement supplies a value. An empty block or one ending in a declaration or control statement yields `void`. The result of a scalar expression is a value, so `({ x; }) = 3` is invalid. As with any macro, choose names that avoid shadowing the arguments. `__extension__` is accepted as a marker. `__builtin_expect(value, expected)` evaluates both arguments and returns the first as a Darwin `long`. MetalC currently ignores the hint for branch placement.
+The last expression statement supplies a value. An empty block or one ending in a declaration or control statement yields `void`. The result of a scalar expression is a value, so `({ x; }) = 3` is invalid. As with any macro, choose names that avoid shadowing the arguments. `__extension__` is accepted as a marker. `__builtin_expect(value, expected)` evaluates both arguments and returns the first as a Darwin `long`. CMetal currently ignores the hint for branch placement.
 
-Use statement expressions in ordinary expressions and automatic initializers inside a function. Jumping in from outside the block is invalid. A `break` in the test of a nested `for` follows GCC's rule and exits the enclosing loop. Apple Clang exits the inner loop in [this test](../tests/compiler_cases/control_flow.py). MetalC restricts labels and jumps in unevaluated operands, and does not support a block directly in a type query, variable array bound, computed jump target or assembly operand. In an integer constant context the early evaluator accepts a single expression statement inside an unevaluated operand.
+Use statement expressions in ordinary expressions and automatic initializers inside a function. Jumping in from outside the block is invalid. A `break` in the test of a nested `for` follows GCC's rule and exits the enclosing loop. Apple Clang exits the inner loop in [this test](../tests/compiler_cases/control_flow.py). CMetal restricts labels and jumps in unevaluated operands, and does not support a block directly in a type query, variable array bound, computed jump target or assembly operand. In an integer constant context the early evaluator accepts a single expression statement inside an unevaluated operand.
 
 With `-std=gnu99`, use [`__auto_type`](https://gcc.gnu.org/onlinedocs/gcc/Typeof.html) for one initialized local variable or [a range designator](https://gcc.gnu.org/onlinedocs/gcc/Designated-Inits.html) for consecutive scalar elements. Both endpoints are inclusive. The initializer runs once and the next positional initializer follows the upper bound.
 
@@ -130,7 +130,7 @@ int classify(unsigned char ch) {
 }
 ```
 
-The range must be the last designator and select scalar elements, including pointers. MetalC rejects ranges of entire structs or rows. GNU mode also extends [variadic macros](https://gcc.gnu.org/onlinedocs/cpp/Variadic-Macros.html) and enum values.
+The range must be the last designator and select scalar elements, including pointers. CMetal rejects ranges of entire structs or rows. GNU mode also extends [variadic macros](https://gcc.gnu.org/onlinedocs/cpp/Variadic-Macros.html) and enum values.
 
 Use [labels as values](https://gcc.gnu.org/onlinedocs/gcc/Labels-as-Values.html) for dispatch inside a function. For example, `&&negative` is a pointer to the label named `negative`.
 
@@ -151,7 +151,7 @@ Keep destinations in the same function, validate table indices and avoid jumps i
 
 The following built-ins work in both language modes.
 
-* [Compile-time queries](https://gcc.gnu.org/onlinedocs/gcc/Other-Builtins.html) include `__builtin_types_compatible_p`, `__builtin_choose_expr` and `__builtin_constant_p`. A choice preserves the selected expression's type and lvalue status. The constant probe leaves its operand unevaluated and returns zero if MetalC cannot prove it constant.
+* [Compile-time queries](https://gcc.gnu.org/onlinedocs/gcc/Other-Builtins.html) include `__builtin_types_compatible_p`, `__builtin_choose_expr` and `__builtin_constant_p`. A choice preserves the selected expression's type and lvalue status. The constant probe leaves its operand unevaluated and returns zero if CMetal cannot prove it constant.
 * [Checked arithmetic](https://gcc.gnu.org/onlinedocs/gcc/Integer-Overflow-Builtins.html) includes `__builtin_add_overflow`, `__builtin_sub_overflow`, `__builtin_mul_overflow` and the signed and unsigned variants for `int`, `long` and `long long`. Each writes the converted result through the third argument and returns whether the mathematical result fell outside its type.
 * [Integer bit queries](https://gcc.gnu.org/onlinedocs/gcc/Bit-Operation-Builtins.html) include `__builtin_ffs`, `clz`, `ctz`, `clrsb`, `popcount` and `parity`, all with the `__builtin_` prefix and optional `l` or `ll` suffix. Pass a nonzero argument to `clz` and `ctz`.
 * The `__builtin_` forms of `memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strcmp`, `strncmp`, `strcpy` and `strchr` use typed libSystem calls without requiring an include.
@@ -161,8 +161,8 @@ The following built-ins work in both language modes.
 The two primes sources share [prime.h](../examples/primes/prime.h). Inspect the expanded source, then build with a smaller limit.
 
 ```sh
-./build/metalc --verify -E -DPRIME_LIMIT=20 examples/primes/main.c
-./build/metalc --verify -DPRIME_LIMIT=20 examples/primes/*.c -o build/primes
+./build/cmetal --verify -E -DPRIME_LIMIT=20 examples/primes/main.c
+./build/cmetal --verify -DPRIME_LIMIT=20 examples/primes/*.c -o build/primes
 ./build/primes
 # 2 3 5 7 11 13 17 19
 ```
@@ -210,7 +210,7 @@ These declarations cover a subset of the Apple arm64 C and POSIX interfaces. Cal
 
 `__INCLUDE_LEVEL__` is zero in the main source and increases in headers. `__COUNTER__` starts at zero in each translation unit and increments on expansion. Predefined type macros include `__SIZE_TYPE__`, `__PTRDIFF_TYPE__`, `__INTPTR_TYPE__`, `__UINTPTR_TYPE__` and the fixed-width integer types such as `__INT64_TYPE__`. Binary integer literals and `$` in identifiers work in both language modes.
 
-Other predefined macros include `__FILE__`, `__LINE__`, `__STDC__`, `__STDC_VERSION__` (199901L), `__STDC_HOSTED__` (0), `__METALC__`, `__APPLE__`, `__MACH__`, `__DYNAMIC__`, `__PIC__` (2), `__pic__` (2), `__LP64__`, `__arm64__`, `__aarch64__`, `__AARCH64EL__`, `__BYTE_ORDER__`, `__ORDER_LITTLE_ENDIAN__`, `__ORDER_BIG_ENDIAN__`, `__ORDER_PDP_ENDIAN__`, `__LITTLE_ENDIAN__` and `__SIZEOF_POINTER__`. Wide types also have `__WCHAR_TYPE__`, `__WINT_TYPE__`, `__WCHAR_MAX__`, `__WINT_MAX__`, `__SIZEOF_WCHAR_T__` and `__SIZEOF_WINT_T__`. In a function, `__func__` names a static character array.
+Other predefined macros include `__FILE__`, `__LINE__`, `__STDC__`, `__STDC_VERSION__` (199901L), `__STDC_HOSTED__` (0), `__CMETAL__`, `__APPLE__`, `__MACH__`, `__DYNAMIC__`, `__PIC__` (2), `__pic__` (2), `__LP64__`, `__arm64__`, `__aarch64__`, `__AARCH64EL__`, `__BYTE_ORDER__`, `__ORDER_LITTLE_ENDIAN__`, `__ORDER_BIG_ENDIAN__`, `__ORDER_PDP_ENDIAN__`, `__LITTLE_ENDIAN__` and `__SIZEOF_POINTER__`. Wide types also have `__WCHAR_TYPE__`, `__WINT_TYPE__`, `__WCHAR_MAX__`, `__WINT_MAX__`, `__SIZEOF_WCHAR_T__` and `__SIZEOF_WINT_T__`. In a function, `__func__` names a static character array.
 
 `#pragma push_macro("NAME")` saves the current definition, including an undefined name. `#pragma pop_macro("NAME")` restores the most recent saved definition of that name. Both work through `_Pragma` and across included headers. One translation unit can retain 128 saves at a time. A saved undefined name can contain up to 128 bytes.
 

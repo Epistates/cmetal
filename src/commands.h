@@ -6,16 +6,16 @@
 
 namespace mc {
 inline void usage(FILE *out) {
-    std::fputs("usage: metalc [--cpu | --verify] [--profile | --stats] [--batch-size N] [-O0 | -O1 | -O2] [-c | -E] [-o path] file.c [object.o | library.a] ...\n"
-              "       metalc [--cpu | --verify] --worker\n"
-              "       metalc [--cpu | --verify] [--stats] --build command [arg ...]\n"
-              "       metalc --metal-arch\n"
-              "       metalc --prepare-archive [path.metallib]\n"
+    std::fputs("usage: cmetal [--cpu | --verify] [--profile | --stats] [--batch-size N] [-O0 | -O1 | -O2] [-c | -E] [-o path] file.c [object.o | library.a] ...\n"
+              "       cmetal [--cpu | --verify] --worker\n"
+              "       cmetal [--cpu | --verify] [--stats] --build command [arg ...]\n"
+              "       cmetal --metal-arch\n"
+              "       cmetal --prepare-archive [path.metallib]\n"
               "  --prepare-archive  build or reuse a device archive (default build/device.metallib)\n"
               "  METAL_ARCH, METAL_OS  override the destination architecture and macOS version\n"
-              "  --version   print the MetalC version and default target\n"
+              "  --version   print the CMetal version and default target\n"
               "  --metal-arch  print the device architecture for make metal-archive (macOS 14+)\n"
-              "  METALC_BINARY_ARCHIVE=path  require precompiled Metal pipelines from this archive\n"
+              "  CMETAL_BINARY_ARCHIVE=path  require precompiled Metal pipelines from this archive\n"
               "  --worker    read one JSON argument array per line and reuse compiler resources\n"
               "  --build     run a command with CC bound to a shared compiler session\n"
               "  @filelist   read one input path per line, preserving spaces\n"
@@ -232,7 +232,7 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
 
 inline int execute(Options &opts, Session *resident, FILE *out, FILE *err) {
     if (opts.help) { usage(out); return 0; }
-    if (opts.showVersion) { std::fprintf(out, "metalc %s (arm64-apple-macos)\n", Version); return 0; }
+    if (opts.showVersion) { std::fprintf(out, "cmetal %s (arm64-apple-macos)\n", Version); return 0; }
     if (opts.inputs.empty() && opts.binaries.empty()) { usage(out); return 1; }
 
     BuildFiles files;

@@ -53,14 +53,14 @@ inline std::string makeNeonHeader() {
                 uint args = vectorArguments(k);
                 h += "#define " + name + "_" + lane.suffix;
                 h += args == 3 ? "(a,b,c)" : args == 2 ? "(a,b)" : "(a)";
-                h += " __metalc_neon(" + type + "," + std::to_string(k) + ",(a)";
+                h += " __cmetal_neon(" + type + "," + std::to_string(k) + ",(a)";
                 if (args > 1) h += ",(b)";
                 if (args > 2) h += ",(c)";
                 h += ")\n";
             }
             // Place the immediate before the evaluated operands, where
             // the parser can check an integer constant expression once.
-            h += "#define vext" + q + "_" + lane.suffix + "(a,b,i) __metalc_neon(" +
+            h += "#define vext" + q + "_" + lane.suffix + "(a,b,i) __cmetal_neon(" +
                  type + "," + std::to_string(VExtract) + ",(i),(a),(b))\n";
             for (uint count = 1; count <= 4; ++count) {
                 std::string c = std::to_string(count);
@@ -74,7 +74,7 @@ inline std::string makeNeonHeader() {
                     uint k = base + ((count - 1) << (indexed ? 4 : 0));
                     h += "#define " + op + "_" + lane.suffix + suffix;
                     h += indexed ? "(p,a,i)" : vectorWrite(k) ? "(p,a)" : "(p)";
-                    h += " __metalc_neon(" + tuple + "," + std::to_string(k) + ",";
+                    h += " __cmetal_neon(" + tuple + "," + std::to_string(k) + ",";
                     if (indexed) h += "(i),";
                     h += vectorArguments(k) == 2 ? "(p),(a))\n" : "(p))\n";
                 };

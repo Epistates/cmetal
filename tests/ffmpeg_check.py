@@ -1,4 +1,4 @@
-"""Build portable FFmpeg 7.1 out of tree and compare Clang and metalc objects."""
+"""Build portable FFmpeg 7.1 out of tree and compare Clang and cmetal objects."""
 import argparse
 import os
 from pathlib import Path
@@ -52,7 +52,7 @@ def exports(archive):
     return sorted(line for line in lines if line.startswith(b"_"))
 
 
-def check_cabac(src, build, output, metalc):
+def check_cabac(src, build, output, cmetal):
     # Select just the upstream AArch64 CABAC header. This does not change
     # the portable libavutil/libswscale configuration or source lists.
     wrapper = ROOT / "tests/ffmpeg_cabac.c"
@@ -61,11 +61,11 @@ def check_cabac(src, build, output, metalc):
     clang = [*CLANG, *args, "-O2", "-fwrapv"]
     objects = []
     for name, cc in (("portable", clang), ("clang", clang),
-                     ("metalc0", [*metalc, *args, "-O0"]), ("metalc1", [*metalc, *args, "-O1"])):
+                     ("cmetal0", [*cmetal, *args, "-O0"]), ("cmetal1", [*cmetal, *args, "-O1"])):
         obj = output / (name + ".o")
         variant = [] if name == "portable" else ["-DARM64_CABAC"]
         run([*cc, *variant, f"-DSTEP={name}_step", "-c", wrapper, "-o", obj], output, timeout=300)
-        if name.startswith("metalc"):
+        if name.startswith("cmetal"):
             listing = run(["xcrun", "otool", "-tv", obj], output).stdout
             if not all(op in listing for op in (b"sxtw", b"uxtw", b"cinv")):
                 raise SystemExit(f"missing AArch64 CABAC instructions in {obj}")
@@ -108,7 +108,7 @@ def h263_reference():
     return expected
 
 
-def check_neon(src, build, output, flags, metalc):
+def check_neon(src, build, output, flags, cmetal):
     # Isolate the architecture-specific header selection from the portable
     # archives. Compile the upstream kernel itself without editing its source.
     arm = output / "neon"
@@ -121,7 +121,7 @@ def check_neon(src, build, output, flags, metalc):
     (arm / "config.h").write_text(settings)
     kernel = src / "libavcodec/neon/mpegvideo.c"
     driver = ROOT / "tests/ffmpeg_neon.c"
-    for label, compiler in (("clang", CLANG), ("metal", metalc)):
+    for label, compiler in (("clang", CLANG), ("metal", cmetal)):
         for role, unit in (("kernel", kernel), ("driver", driver)):
             run([*compiler, "-O1", "-I", arm, *flags, "-c", unit, "-o", f"{label}-{role}.o"], arm)
     code = run(["xcrun", "otool", "-tvV", "metal-kernel.o"], arm).stdout
@@ -141,16 +141,16 @@ def check_neon(src, build, output, flags, metalc):
           flush=True)
 
 
-def build_all(src, root, metalc):
+def build_all(src, root, cmetal):
     build = root / "clang"
-    output = root / "metalc"
+    output = root / "cmetal"
     output.mkdir()
     configure(src, build)
-    check_cabac(src, build, output, metalc)
+    check_cabac(src, build, output, cmetal)
     flags = ["-I", build, "-I", src, "-D_ISOC11_SOURCE", "-D_FILE_OFFSET_BITS=64",
              "-D_LARGEFILE_SOURCE", "-I", src / "compat/dispatch_semaphore", "-DPIC",
              "-I", src / "compat/stdbit", "-DHAVE_AV_CONFIG_H", "-Wno-pointer-sign"]
-    check_neon(src, build, output, flags, metalc)
+    check_neon(src, build, output, flags, cmetal)
     libraries = {}
     for kind, tests in TESTS.items():
         name = "lib" + kind
@@ -163,7 +163,7 @@ def build_all(src, root, metalc):
         work.mkdir()
         args = [*flags, f"-DBUILDING_{kind}"]
         expected, actual = lib / (name + ".a"), work / (name + ".a")
-        built = run([*metalc, *args, "--stats", "--emit-archive", actual, "-MMD", *units], work, timeout=600)
+        built = run([*cmetal, *args, "--stats", "--emit-archive", actual, "-MMD", *units], work, timeout=600)
         if f"archive | {len(units)} members,".encode() not in built.stderr:
             raise SystemExit(f"{name} did not use the compiler's archive writer")
         # Compare the complete symbol index, including offsets, with the
@@ -183,12 +183,12 @@ def build_all(src, root, metalc):
         names, reference = exports(actual), exports(expected)
         if not names or names != reference:
             raise SystemExit(f"{name} export mismatch {sorted(set(names) ^ set(reference))}")
-        libraries[kind] = {"clang": expected, "metalc": actual}
+        libraries[kind] = {"clang": expected, "cmetal": actual}
         print(f"ok   FFmpeg {name}, {len(units)} files, {len(names)} exported definitions, identical archive", flush=True)
         drivers = [src / name / "tests" / (test + ".c") for test in tests]
         if kind == "swscale":
             drivers.append(ROOT / "tests/ffmpeg_pixels.c")
-        for out, cc in ((build, [*CLANG, "-std=c17", "-O1", "-ffp-contract=off", "-w"]), (output, metalc)):
+        for out, cc in ((build, [*CLANG, "-std=c17", "-O1", "-ffp-contract=off", "-w"]), (output, cmetal)):
             directory = out / "drivers"
             directory.mkdir(exist_ok=True)
             mode = ["--outdir", directory] if out == output else ["-c"]
@@ -208,19 +208,19 @@ def pixels(data):
         raise SystemExit(f"incomplete pixel stream, {count} frames, {pos} bytes")
 
 
-def check(src, root, libraries, metalc):
+def check(src, root, libraries, cmetal):
     outputs = {}
-    combos = [("clang", "clang"), ("clang", "metalc"), ("metalc", "clang"), ("metalc", "metalc")]
+    combos = [("clang", "clang"), ("clang", "cmetal"), ("cmetal", "clang"), ("cmetal", "cmetal")]
     for test in [*TESTS["swscale"], *TESTS["avutil"], "ffmpeg_pixels"]:
         args = [("-src", a, "-dst", b) for a, b in PAIRS] if test == "swscale" else [()]
         builds = [(cc, lib, lib) for cc, lib in combos]
         if test == "ffmpeg_pixels":
-            builds += [(cc, scale, util) for cc in ("clang", "metalc")
-                       for scale, util in (("metalc", "clang"), ("clang", "metalc"))]
+            builds += [(cc, scale, util) for cc in ("clang", "cmetal")
+                       for scale, util in (("cmetal", "clang"), ("clang", "cmetal"))]
         for cc, scale, util in builds:
             exe = root / "exercise"
             obj = root / cc / "drivers" / (test + ".o")
-            linker = CLANG if cc == "clang" else metalc
+            linker = CLANG if cc == "clang" else cmetal
             run([*linker, obj, libraries["swscale"][scale], libraries["avutil"][util], "-o", exe], root)
             for options in args:
                 try:
@@ -264,10 +264,10 @@ def main():
     src = Path(os.getenv("FFMPEG_SRC", ROOT / "build/upstream/ffmpeg-7.1")).resolve()
     if not (src / "configure").is_file() or not (src / "libswscale/swscale.c").is_file():
         parser.error(f"missing FFmpeg 7.1 at {src}. Run make fetch-ffmpeg or set FFMPEG_SRC.")
-    cc = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
+    cc = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
     mode = "--verify" if args.verify else "--cpu"
     print(f"Testing {src} with {cc.name} {mode}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="metalc-ffmpeg-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cmetal-ffmpeg-") as tmp:
         root = Path(tmp)
         libraries = build_all(src, root, [cc, mode, "--batch-size", "8"])
         check(src, root, libraries, [cc, mode])

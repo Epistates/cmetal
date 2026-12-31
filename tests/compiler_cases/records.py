@@ -190,7 +190,7 @@ int main(void){
 
 def bitfield_layouts():
     # Mix unit sizes, unnamed gaps and zero-width separators. A Clang
-    # caller independently checks the fields of MetalC's static objects
+    # caller independently checks the fields of CMetal's static objects
     # and returned records, and supplies its own records for reading.
     rng = random.Random(20261230)
     kinds = [("signed char",8), ("unsigned char",8), ("short",16),

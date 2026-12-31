@@ -1,4 +1,4 @@
-// Minimal EL1 loader for MetalC's freestanding ELF64 images on Apple silicon.
+// Minimal EL1 loader for CMetal's freestanding ELF64 images on Apple silicon.
 // No virtual devices, disk, network or guest access to host pointers.
 #include <Hypervisor/Hypervisor.h>
 #include <libkern/OSCacheControl.h>

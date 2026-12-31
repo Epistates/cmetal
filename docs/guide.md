@@ -1,6 +1,6 @@
-# Build and use MetalC
+# Build and use CMetal
 
-[MetalC](../README.md) · [All guides](../README.md#documentation)
+[CMetal](../README.md) · [All guides](../README.md#documentation)
 
 Run commands from the project root.
 
@@ -21,12 +21,12 @@ Run commands from the project root.
 
 ## Run it
 
-Use an Apple silicon Mac with Xcode and [Apple's Metal toolchain](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components). The build targets macOS 13 or later and Metal 3.0. The tests use Python 3.9 or later. Run `./build/metalc --help` after building for the full option list.
+Use an Apple silicon Mac with Xcode and [Apple's Metal toolchain](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components). The build targets macOS 13 or later and Metal 3.0. The tests use Python 3.9 or later. Run `./build/cmetal --help` after building for the full option list.
 
 ```sh
 make metal-info
 make
-./build/metalc --verify --stats examples/fibonacci.c -o build/fibonacci
+./build/cmetal --verify --stats examples/fibonacci.c -o build/fibonacci
 ./build/fibonacci
 ```
 
@@ -40,7 +40,7 @@ Metal is the default. `--verify` runs each input separately on the CPU too. It c
 
 `make metal-info` prints the selected compiler and its location. The Makefile and Xcode project use `xcrun` first. If it cannot launch Metal, [the build helper](../scripts/metal-tool.sh) checks for a single mounted Metal toolchain matching Xcode's major and minor version. To select an installation explicitly, run `make METAL_TOOLS=/path/to/Metal.xctoolchain/usr/bin`.
 
-In Xcode, open [metalc.xcodeproj](../metalc.xcodeproj) and choose **metalc → My Mac**. Run `testMetalAgainstCPUAndClang`, `testC23`, `testLanguageAndABI`, `testCodegenAndDiagnostics` and `testExecutableLinker` in `MetalTests` for the self-contained correctness suite. The optional [integration tests](testing.md#test-real-c-projects) skip missing checkouts. **⌘U** also runs the benchmarks. **⌘R** compiles the example with verification and writes `fibonacci.o` in the build products directory. [project.yml](../project.yml) is the XcodeGen source for the checked-in project.
+In Xcode, open [cmetal.xcodeproj](../cmetal.xcodeproj) and choose **cmetal → My Mac**. Run `testMetalAgainstCPUAndClang`, `testC23`, `testLanguageAndABI`, `testCodegenAndDiagnostics` and `testExecutableLinker` in `MetalTests` for the self-contained correctness suite. The optional [integration tests](testing.md#test-real-c-projects) skip missing checkouts. **⌘U** also runs the benchmarks. **⌘R** compiles the example with verification and writes `fibonacci.o` in the build products directory. [project.yml](../project.yml) is the XcodeGen source for the checked-in project.
 
 ### Precompile Metal pipelines
 
@@ -48,8 +48,8 @@ The first build after changing a Metal kernel can spend minutes compiling GPU co
 
 ```sh
 make metal-archive
-METALC_BINARY_ARCHIVE="$PWD/build/device.metallib" \
-  ./build/metalc --verify --stats examples/fibonacci.c -o build/fibonacci
+CMETAL_BINARY_ARCHIVE="$PWD/build/device.metallib" \
+  ./build/cmetal --verify --stats examples/fibonacci.c -o build/fibonacci
 ```
 
 A GPU run prints the selected device at the start of the compiler’s stats line, for example `Apple M4 Max |`. `--verify` requires Metal and compares the results against the CPU passes. The generated Fibonacci program executes on the CPU.
@@ -57,36 +57,36 @@ A GPU run prints the selected device at the start of the compiler’s stats line
 To test both GPU compilation and a generated program’s own GPU work, run
 
 ```sh
-METALC_BINARY_ARCHIVE="$PWD/build/device.metallib" make test-metal-host-metal
+CMETAL_BINARY_ARCHIVE="$PWD/build/device.metallib" make test-metal-host-metal
 ```
 
-For the [full compiler regression suite](testing.md#verify-and-measure), run `make test-metal-archive`. For a single Xcode check, select **metalc-archive → My Mac** and run **MetalTests → testMetalAgainstCPUAndClang**. The scheme supplies the archive path.
+For the [full compiler regression suite](testing.md#verify-and-measure), run `make test-metal-archive`. For a single Xcode check, select **cmetal-archive → My Mac** and run **MetalTests → testMetalAgainstCPUAndClang**. The scheme supplies the archive path.
 
-`make metal-archive` runs `./build/metalc --prepare-archive` and writes `build/device.metallib` with metadata in `build/device.json`. The executable embeds its compiler library, pipeline description and [tool selector](../scripts/metal-tool.sh). A copied executable can use this command without the checkout or Python. It still needs Apple's Metal tools. To use a separate directory, run
+`make metal-archive` runs `./build/cmetal --prepare-archive` and writes `build/device.metallib` with metadata in `build/device.json`. The executable embeds its compiler library, pipeline description and [tool selector](../scripts/metal-tool.sh). A copied executable can use this command without the checkout or Python. It still needs Apple's Metal tools. To use a separate directory, run
 
 ```sh
-./build/metalc --prepare-archive "build/local GPU/compiler-cache.metallib"
-METALC_BINARY_ARCHIVE="$PWD/build/local GPU/compiler-cache.metallib" \
-  ./build/metalc --verify --stats -c examples/fibonacci.c -o build/fibonacci.o
+./build/cmetal --prepare-archive "build/local GPU/compiler-cache.metallib"
+CMETAL_BINARY_ARCHIVE="$PWD/build/local GPU/compiler-cache.metallib" \
+  ./build/cmetal --verify --stats -c examples/fibonacci.c -o build/fibonacci.o
 ```
 
 Choose a dedicated output ending in `.metallib`. The name `device.metallib` keeps its sibling `device.json` for compatibility. Other names append `.json` to the entire path, for example `compiler-cache.metallib.json`. Reuse requires an exact match for the architecture, OS target, toolchain, embedded library, pipeline manifest and archive digest. Translation runs in a private directory. A failed validation leaves the previous pair usable. Ctrl+C stops the translator and exits with status 130.
 
-The default architecture is the value of `./build/metalc --metal-arch` on macOS 14 or later. The default OS target uses the running macOS major version with minor version zero. For a build session without access to a GPU, specify the destination explicitly. The tested M4 Max running macOS 27 uses `make metal-archive METAL_ARCH=applegpu_g16s METAL_OS=27.0`. Check the target Mac's architecture before using those settings on another machine.
+The default architecture is the value of `./build/cmetal --metal-arch` on macOS 14 or later. The default OS target uses the running macOS major version with minor version zero. For a build session without access to a GPU, specify the destination explicitly. The tested M4 Max running macOS 27 uses `make metal-archive METAL_ARCH=applegpu_g16s METAL_OS=27.0`. Check the target Mac's architecture before using those settings on another machine.
 
-The archive must match the embedded Metal library, GPU and OS. With `METALC_BINARY_ARCHIVE` set, a missing file or pipeline fails the compile. Unset it to let Metal build pipelines at runtime. `--cpu` ignores it. The build checks the pipeline list and remembers the inputs in `build/device.json`. Re-run `make metal-archive` after changing the compiler or toolchain.
+The archive must match the embedded Metal library, GPU and OS. With `CMETAL_BINARY_ARCHIVE` set, a missing file or pipeline fails the compile. Unset it to let Metal build pipelines at runtime. `--cpu` ignores it. The build checks the pipeline list and remembers the inputs in `build/device.json`. Re-run `make metal-archive` after changing the compiler or toolchain.
 
-Use **metalc-archive → My Mac** in Xcode to run the same tests against the prepared archive. Both Xcode schemes embed the library produced by Make. The build selects the macOS SDK explicitly so the SDK metadata matches across builds. Set `METAL_SDK` to override the SDK directory. `make test-offline` remains a separate translation check with a fixed target.
+Use **cmetal-archive → My Mac** in Xcode to run the same tests against the prepared archive. Both Xcode schemes embed the library produced by Make. The build selects the macOS SDK explicitly so the SDK metadata matches across builds. Set `METAL_SDK` to override the SDK directory. `make test-offline` remains a separate translation check with a fixed target.
 
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
 | `make metal-info` fails | Run `xcode-select -p` and `xcodebuild -version`. Select a full Xcode installation and install the Metal toolchain in Xcode’s Components settings. To select Xcode for the current shell, use `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`. |
-| No Metal device is visible | Try the **metalc → My Mac** scheme in Xcode or a local desktop terminal. For CPU checks use `make test` and `./build/metalc --cpu`. The scan demo still needs a GPU to execute. |
+| No Metal device is visible | Try the **cmetal → My Mac** scheme in Xcode or a local desktop terminal. For CPU checks use `make test` and `./build/cmetal --cpu`. The scan demo still needs a GPU to execute. |
 | The first compile takes a long time | Metal may be compiling its pipelines. Prepare a [device archive](#precompile-metal-pipelines) once for repeated processes. |
-| A test reports `worker did not respond` on its first input | Check the active Xcode scheme after regenerating or reopening the project. A cold Metal compile can exceed the test timeout on a busy machine. Run `make metal-archive`, select **metalc-archive → My Mac** and repeat the test. From a terminal use `make test-metal-archive`. If the problem persists, compare the same input with `--cpu` and report the failing command. |
-| A binary archive is missing or a pipeline fails to load | Run `unset METALC_BINARY_ARCHIVE`, then `make metal-archive` for the target machine. Use **metalc-archive** only with the matching library and archive. |
+| A test reports `worker did not respond` on its first input | Check the active Xcode scheme after regenerating or reopening the project. A cold Metal compile can exceed the test timeout on a busy machine. Run `make metal-archive`, select **cmetal-archive → My Mac** and repeat the test. From a terminal use `make test-metal-archive`. If the problem persists, compare the same input with `--cpu` and report the failing command. |
+| A binary archive is missing or a pipeline fails to load | Run `unset CMETAL_BINARY_ARCHIVE`, then `make metal-archive` for the target machine. Use **cmetal-archive** only with the matching library and archive. |
 | A header or declaration is missing | Use `-E` to inspect includes and macros. Check the [supported headers and limits](language.md#language-boundary). Many SDK headers require extensions outside this subset. |
 | A library or object is rejected by `-fuse-ld=metal` | Omit the flag to use Apple’s linker. See [supported link inputs](#link-an-executable-on-metal). |
 | The boot demo cannot create a virtual machine | Run the signed host produced by `make boot` on a Mac with hardware virtualization available. See [guest requirements](demos.md#boot-a-freestanding-arm64-program). |
@@ -95,7 +95,7 @@ For a clean rebuild, use a fresh checkout or source extraction. `make clean` rem
 
 ## Choose the generated code
 
-At the default `-O1`, MetalC inlines short private helpers, selects arm64 immediates and scaled loads, combines comparisons with branches, uses `tbz` and `tbnz` for single-bit tests and favors frequently read loop variables when assigning registers across calls. For fixed lists of up to eight integer or pointer parameters, the compiler can compute arguments directly into x0 through x7. A call immediately returned without conversion can keep its result in the ABI registers. It skips private definitions unreachable from exports, `used` symbols or named sections. A helper whose address escapes retains a standalone copy.
+At the default `-O1`, CMetal inlines short private helpers, selects arm64 immediates and scaled loads, combines comparisons with branches, uses `tbz` and `tbnz` for single-bit tests and favors frequently read loop variables when assigning registers across calls. For fixed lists of up to eight integer or pointer parameters, the compiler can compute arguments directly into x0 through x7. A call immediately returned without conversion can keep its result in the ABI registers. It skips private definitions unreachable from exports, `used` symbols or named sections. A helper whose address escapes retains a standalone copy.
 
 Use `-O2` to run an additional Metal pass before inlining. It propagates integer constants inside basic blocks, evaluates constant arithmetic, drops unused stores to unaliased locals and simplifies forward jumps. For a count of folds and removed stores use `--stats`. Run `python3 -B tests/code_size.py --verify --levels` after fetching zlib, Lua, SQLite and Zstandard to [compare the generated code](architecture.md#checking-code-size-under-load). Xcode provides the same check as `testOptimizationLevels`.
 
@@ -104,22 +104,22 @@ Eligible calls in return position can branch directly to the callee at `-O1` and
 Use `-fno-inline` to keep private helpers separate at `-O1`, or mark an individual function with `__attribute__((noinline))`. The last of `-finline` and `-fno-inline` wins. Use `-O0` to keep all private definitions and disable both inlining and instruction optimization. All three levels run on Metal by default, check every definition and remove unreachable branches such as `if (0)` so a disabled feature can reference an absent library.
 
 ```sh
-./build/metalc --verify -O0 -c examples/polygon.c -o build/plain.o
-./build/metalc --verify -O1 -c examples/polygon.c -o build/optimized.o
+./build/cmetal --verify -O0 -c examples/polygon.c -o build/plain.o
+./build/cmetal --verify -O1 -c examples/polygon.c -o build/optimized.o
 xcrun size -m build/plain.o build/optimized.o
 xcrun otool -tv build/optimized.o
 
 # Compare emitted calls and code bytes independently of timing.
-./build/metalc --verify --stats -fno-inline -c tests/inline_calls.c -o build/calls.o
-./build/metalc --verify --stats -finline -c tests/inline_calls.c -o build/inlined.o
+./build/cmetal --verify --stats -fno-inline -c tests/inline_calls.c -o build/calls.o
+./build/cmetal --verify --stats -finline -c tests/inline_calls.c -o build/inlined.o
 ```
 
 ## Debug a compiled program
 
-Use `-gline-tables-only` or its MetalC shorthand `-g` for DWARF v4 function names and statement locations. LLDB shows inlined helpers with their call sites when the optimization leaves instructions to step through. The executable gets a companion `.dSYM` bundle. Objects and static library members carry their own debug sections.
+Use `-gline-tables-only` or its CMetal shorthand `-g` for DWARF v4 function names and statement locations. LLDB shows inlined helpers with their call sites when the optimization leaves instructions to step through. The executable gets a companion `.dSYM` bundle. Objects and static library members carry their own debug sections.
 
 ```sh
-./build/metalc --verify -g -O0 examples/polygon.c -o build/polygon-debug
+./build/cmetal --verify -g -O0 examples/polygon.c -o build/polygon-debug
 xcrun dwarfdump --verify build/polygon-debug.dSYM
 xcrun lldb --batch -o 'image lookup -n measure' \
   -o 'breakpoint set -f polygon.c -l 21' build/polygon-debug
@@ -127,14 +127,14 @@ xcrun lldb --batch -o 'image lookup -n measure' \
 
 All three optimization levels support debugging. Code removed by optimization has no address to stop at. Line records use the physical file, line and byte column of each surviving statement, including macro invocations and code in headers. A multiline expression can share a single location. Local variable values, types and macro definitions are outside this mode. Use `-g0` to disable debug output. The last debug option wins.
 
-When linking directly, MetalC runs Apple's `dsymutil` before releasing its temporary objects. Keep the bundle beside the executable for LLDB. Debug builds record the working directory and source paths, so use the same input spellings and working directory to reproduce an object byte for byte.
+When linking directly, CMetal runs Apple's `dsymutil` before releasing its temporary objects. Keep the bundle beside the executable for LLDB. Debug builds record the working directory and source paths, so use the same input spellings and working directory to reproduce an object byte for byte.
 
 ## Reuse the compiler between builds
 
-Start `./build/metalc --worker` in a build tool or editor. It reads one JSON request per line on stdin and flushes one JSON response on stdout. Choose `--verify` or `--cpu` at startup. In a shell, try two compilations in the same process.
+Start `./build/cmetal --worker` in a build tool or editor. It reads one JSON request per line on stdin and flushes one JSON response on stdout. Choose `--verify` or `--cpu` at startup. In a shell, try two compilations in the same process.
 
 ```sh
-./build/metalc --verify --worker <<'END'
+./build/cmetal --verify --worker <<'END'
 ["-c","examples/polygon.c","-o","build/polygon.o"]
 {"id":2,"directory":"examples","args":["-c","polygon.c","-o","../build/polygon.o"]}
 END
@@ -149,19 +149,19 @@ Read each response's `status`, `stdout` and `stderr` fields. The worker echoes a
 Run an existing build that uses `$(CC)` and the supported compiler flags. The command can launch independent compiler processes with the usual arguments.
 
 ```sh
-./build/metalc --verify --stats --build make -j8
+./build/cmetal --verify --stats --build make -j8
 # If a Makefile assigns CC explicitly, pass the session's CC on Make's command line.
-./build/metalc --build /bin/sh -c 'exec make -j8 "CC=$CC"'
+./build/cmetal --build /bin/sh -c 'exec make -j8 "CC=$CC"'
 ```
 
 `--build` sets `CC` for the command and returns its exit status. Metal is the default. Set `--verify` or `--cpu` **before** `--build`. The compiler reuses its Metal device, pipelines and working memory. Compatible single-source `-c` requests can share a dispatch. Each gets its own `-o`, [dependency file](#track-make-dependencies), stdout, stderr and status. On a compile error the group runs again individually, so successful recipes still get their objects. Queries, preprocessing and links run separately. `--stats` reports the number of requests, objects in successful groups, shared batches, retries, retained pipelines and compiler buffer allocations across the build.
 
-Use a trusted local build. The temporary `CC` path and private socket live only for this command. Keep any configure step that caches that path inside the same session, or override `CC` at build time. The compiler sees the working directory and arguments of each invocation and inherits its environment from the original `metalc` process. Supply SDK and toolchain settings when starting the build.
+Use a trusted local build. The temporary `CC` path and private socket live only for this command. Keep any configure step that caches that path inside the same session, or override `CC` at build time. The compiler sees the working directory and arguments of each invocation and inherits its environment from the original `cmetal` process. Supply SDK and toolchain settings when starting the build.
 
 ## Use the object directly
 
 ```sh
-./build/metalc -c examples/fibonacci.c -o build/fibonacci.o
+./build/cmetal -c examples/fibonacci.c -o build/fibonacci.o
 file build/fibonacci.o
 otool -tvV build/fibonacci.o
 otool -rv build/fibonacci.o
@@ -175,7 +175,7 @@ For an executable or dynamic library, the driver passes temporary objects, expli
 Pass `-fuse-ld=metal` to compile multiple C files and link them into one position-independent arm64 executable. For example, try the two-file primality example or use the flag on the [SQLite shell build](testing.md#build-a-sqlite-shell).
 
 ```sh
-./build/metalc --verify --stats -O2 -fuse-ld=metal \
+./build/cmetal --verify --stats -O2 -fuse-ld=metal \
     examples/primes/main.c examples/primes/prime.c -o build/primes
 ./build/primes
 xcrun dyld_info -segments -imports -exports build/primes
@@ -189,14 +189,14 @@ Use C inputs with libSystem, optionally `-lobjc`, `-framework Foundation`, `-fra
 ## Combine files into one relocatable object
 
 ```sh
-./build/metalc --verify --stats -g -r examples/primes/main.c examples/primes/prime.c -o build/primes.o
+./build/cmetal --verify --stats -g -r examples/primes/main.c examples/primes/prime.c -o build/primes.o
 xcrun nm -m build/primes.o
 xcrun dwarfdump --verify build/primes.o
-./build/metalc -g build/primes.o -o build/primes
+./build/cmetal -g build/primes.o -o build/primes
 ./build/primes
 ```
 
-With C sources, `-r` combines translation units in Metal. It keeps private symbols local, resolves cross-file references, picks a strong definition over a weak one, reports duplicate strong definitions and leaves unresolved imports for the final link. The result is a regular arm64 Mach-O object. Pass it to Apple Clang or MetalC or put it in an archive. Unlike a static library, the object brings all its inputs into the link as one member.
+With C sources, `-r` combines translation units in Metal. It keeps private symbols local, resolves cross-file references, picks a strong definition over a weak one, reports duplicate strong definitions and leaves unresolved imports for the final link. The result is a regular arm64 Mach-O object. Pass it to Apple Clang or CMetal or put it in an archive. Unlike a static library, the object brings all its inputs into the link as one member.
 
 `-g` retains the individual compilation units and their source locations. `--verify` checks the input objects and the entire combined object against the CPU passes. `--stats` reports section, symbol, relocation and byte counts. You can use `--batch-size`, `@files.txt` and `-MMD` with `-r`.
 
@@ -205,9 +205,9 @@ For an input list containing existing `.o` files, the driver uses Apple's `ld -r
 ## Build a static library and link it
 
 ```sh
-./build/metalc --verify --emit-archive build/libprime.a examples/primes/prime.c
-./build/metalc --verify --outdir build/obj -MMD -MP examples/primes/main.c
-./build/metalc build/obj/main.o -Lbuild -lprime -o build/primes
+./build/cmetal --verify --emit-archive build/libprime.a examples/primes/prime.c
+./build/cmetal --verify --outdir build/obj -MMD -MP examples/primes/main.c
+./build/cmetal build/obj/main.o -Lbuild -lprime -o build/primes
 ./build/primes
 cat build/obj/main.d
 ```
@@ -225,9 +225,9 @@ The default linker accepts `.o`, `.a`, `.dylib` and `.tbd` inputs in argument or
 Use `-dynamiclib` or `-shared` to create an arm64 dylib. The following pair can move together to another directory. The library's install name starts with `@rpath`, and the client has a [run path](https://developer.apple.com/library/archive/documentation/DeveloperTools/Conceptual/DynamicLibraries/100-Articles/RunpathDependentLibraries.html) relative to its executable.
 
 ```sh
-./build/metalc --verify -g -dynamiclib -install_name @rpath/libprime.1.dylib \
+./build/cmetal --verify -g -dynamiclib -install_name @rpath/libprime.1.dylib \
     -current_version 1.2.3 -compatibility_version 1 examples/primes/prime.c -o build/libprime.1.dylib
-./build/metalc --verify examples/primes/main.c build/libprime.1.dylib \
+./build/cmetal --verify examples/primes/main.c build/libprime.1.dylib \
     -rpath @executable_path -o build/shared-primes
 xcrun otool -L build/shared-primes
 ./build/shared-primes
@@ -258,7 +258,7 @@ Use parameterless `void` functions. A priority is optional and must be an intege
 `-MD` writes a `.d` file next to the output. `-MMD` omits headers from `-isystem` directories. `-M` and `-MM` print the corresponding rules without compiling. Built-in declarations have no filesystem dependency. Use `-include file` to include a header before each source, after command-line macro definitions. The search order for quoted includes starts in the including file's directory, followed by `-I` paths, `-isystem` paths and the built-in headers.
 
 ```make
-CC = ./build/metalc
+CC = ./build/cmetal
 build/obj/%.o: examples/primes/%.c
 	@mkdir -p $(@D)
 	$(CC) -MMD -MP -c $< -o $@
@@ -273,13 +273,13 @@ build/obj/%.o: examples/primes/%.c
 Pass all the sources in one invocation. The [primes example](../examples/primes) calls a function defined in a separate translation unit.
 
 ```sh
-./build/metalc --verify --stats examples/primes/*.c -o build/primes
+./build/cmetal --verify --stats examples/primes/*.c -o build/primes
 ./build/primes
 ```
 
 The default batch holds **up to 64 files and 1 MiB of combined source**. Set `--batch-size N` from 1 to 256 to change the file limit. If expansion takes the batch over 1 MiB, the driver splits the expanded files into smaller groups. A regular group normally runs in one Metal command buffer. Larger grids add a symbol scheduling pass, and `-g` adds a source mapping pass. For sources at least 256 KiB, two extra dispatches split the lexical scan across 16 KiB blocks. A single file over 1 MiB runs alone, up to 16 MiB. It uses a second command buffer so the driver can size the remaining allocations using the actual token count. Symbols, diagnostics and object bytes stay separate for each input. The driver reuses buffers across batches in the same process, growing them when necessary.
 
-A source with an unusually dense declaration list can exceed its first symbol reservation. MetalC widens the affected files to their full limits and compiles the group again before reporting any diagnostics or writing outputs. `--stats` includes these retries. Subsequent compilations can use the last observed counts for files of the same size at the same positions in the batch.
+A source with an unusually dense declaration list can exceed its first symbol reservation. CMetal widens the affected files to their full limits and compiles the group again before reporting any diagnostics or writing outputs. `--stats` includes these retries. Subsequent compilations can use the last observed counts for files of the same size at the same positions in the batch.
 
 `--verify` compares each result with an isolated CPU compilation. A compile error reports the first failed input in command-line order. The driver stages files until all batches and any link or archive step succeed. Compilation errors, missing headers and link errors leave previous outputs intact. Publication replaces each file with a separate rename.
 
@@ -288,7 +288,7 @@ A source with an unusually dense declaration list can exceed its first symbol re
 The [tally example](../examples/tally) keeps counters in a zero-initialized array and stores pointers to strings in a second array. Both files include the same declarations from [tally.h](../examples/tally/tally.h). A block-scope `static` tracks the total across calls to `record`.
 
 ```sh
-./build/metalc --verify examples/tally/*.c -o build/tally
+./build/cmetal --verify examples/tally/*.c -o build/tally
 ./build/tally "Metal 3!"
 ```
 

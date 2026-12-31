@@ -325,13 +325,13 @@ __attribute__((warn_unused_result)) int call(void) {
     return twice(less(more(cb(imported))));
 }
 int main(void){return call()!=36;}''')
-    for tag, tool in (("clang", CLANG), ("metalc", CC)):
+    for tag, tool in (("clang", CLANG), ("cmetal", CC)):
         run(*tool, "-std=gnu99", "-c", lib, "-o", tag + "-lib.o")
         run(*tool, "-std=gnu99", "-c", main, "-o", tag + "-main.o")
         names = run("xcrun", "nm", "-g", tag + "-lib.o").stdout.split()
         assert {"Delta$raw", "_adjust$native"} <= set(names), names
         assert not set(names) & {"_Delta$raw", "_adjust", "_delta"}
-    for lib, main in (("clang", "metalc"), ("metalc", "clang"), ("metalc", "metalc")):
+    for lib, main in (("clang", "cmetal"), ("cmetal", "clang"), ("cmetal", "cmetal")):
         run(*CLANG, lib + "-lib.o", main + "-main.o", "-o", "bound")
         run("./bound")
     print("ok   Darwin runtime, raw linker names, block prototypes, function names and GNU callback conversions")

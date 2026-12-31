@@ -11,7 +11,7 @@ import tempfile
 
 HERE = Path(__file__).resolve()
 ROOT = HERE.parents[1]
-COMPILER = Path(os.environ.get("METALC", ROOT / "build/metalc")).resolve()
+COMPILER = Path(os.environ.get("CMETAL", ROOT / "build/cmetal")).resolve()
 
 
 def run(args, status=0, **kwargs):
@@ -38,7 +38,7 @@ def queued(requests):
             packets.append(struct.pack("=I", len(payload)) + payload)
             channel = socket.socket(socket.AF_UNIX)
             channel.settimeout(300)
-            channel.connect(str(Path(os.environ["METALC_BUILD_CLIENT"]).with_name("worker")))
+            channel.connect(str(Path(os.environ["CMETAL_BUILD_CLIENT"]).with_name("worker")))
             clients.append(channel)
         for channel, message in reversed(list(zip(clients, packets))):
             channel.sendall(message)
@@ -55,7 +55,7 @@ def queued(requests):
 
 def client_tests():
     cc = Path(os.environ["CC"])
-    assert cc == Path(os.environ["METALC_BUILD_CLIENT"])
+    assert cc == Path(os.environ["CMETAL_BUILD_CLIENT"])
     assert cc.is_file() and cc.is_symlink()
     # A disconnected recipe or a truncated length frame must leave the
     # parent able to serve the next request.
@@ -215,7 +215,7 @@ set -eu
 if [ "$2" = "--worker" ]; then
     IFS= read -r request
 fi
-mkdir "$TMPDIR/.metalc.interrupted"
+mkdir "$TMPDIR/.cmetal.interrupted"
 echo "$$" > "$INTERRUPT_RECORD"
 kill -INT "$PPID"
 exec /bin/sleep 15
@@ -224,11 +224,11 @@ exec /bin/sleep 15
     for mode in ("--cpu", "--verify"):
         temp = Path("interrupt-" + mode[2:]).resolve()
         temp.mkdir()
-        env = dict(os.environ, METALC=str(compiler), TMPDIR=str(temp), INTERRUPT_RECORD=str(record))
+        env = dict(os.environ, CMETAL=str(compiler), TMPDIR=str(temp), INTERRUPT_RECORD=str(record))
         result = subprocess.run([sys.executable, "-B", HERE.with_name("test.py"), mode, "frontend"],
                                 env=env, capture_output=True, timeout=15)
         assert result.returncode == 130, result
-        assert result.stderr.strip() == b"MetalC tests interrupted.", result.stderr
+        assert result.stderr.strip() == b"CMetal tests interrupted.", result.stderr
         assert not list(temp.iterdir()), list(temp.iterdir())
         pid = int(record.read_text())
         try:
@@ -246,7 +246,7 @@ def main():
         return
     mode = sys.argv[1] if len(sys.argv) == 2 else "--cpu"
     assert mode in ("--cpu", "--verify")
-    with tempfile.TemporaryDirectory(prefix="metalc-session-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cmetal-session-") as tmp:
         os.chdir(tmp)
         run([COMPILER, mode, "--build"], status=1)
         wrapped(mode, "/bin/sh", "-c", "exit 37", status=37)

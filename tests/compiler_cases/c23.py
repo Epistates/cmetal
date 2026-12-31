@@ -79,7 +79,7 @@ CALL(1,
 #endif
 """
     def normalized(text):
-        # -E inserts conservative token gaps in MetalC. Keep whitespace
+        # -E inserts conservative token gaps in CMetal. Keep whitespace
         # within stringified arguments significant.
         return re.findall(r'"(?:\\.|[^"\\])*"|\w+|[^\s]', text)
     path = source("vopt.c", macros)

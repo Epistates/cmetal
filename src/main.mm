@@ -42,7 +42,7 @@ static int run(int argc, const char *const *argv, Session *resident, FILE *out, 
 int main(int argc, char **argv) {
     @autoreleasepool {
         try {
-            const char *client = std::getenv("METALC_BUILD_CLIENT");
+            const char *client = std::getenv("CMETAL_BUILD_CLIENT");
             if (client && argc && !std::strcmp(argv[0], client)) return build::client(argc, argv);
             // Launching a build is a top-level operation only. Compiler
             // requests can never start nested commands through this option.
@@ -61,13 +61,13 @@ int main(int argc, char **argv) {
                 return 0;
             }
             if (argc >= 2 && std::strcmp(argv[1], "--prepare-archive") == 0) {
-                if (argc > 3) throw std::runtime_error("usage: metalc --prepare-archive [path.metallib]");
+                if (argc > 3) throw std::runtime_error("usage: cmetal --prepare-archive [path.metallib]");
                 return archive::prepare(argc == 3 ? argv[2] : "build/device.metallib");
             }
             return run(argc, argv, nullptr, stdout, stderr);
         }
         catch (const std::exception &e) {
-            std::fprintf(stderr, "metalc: error: %s\n", e.what());
+            std::fprintf(stderr, "cmetal: error: %s\n", e.what());
             return 1;
         }
     }

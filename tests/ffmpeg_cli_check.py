@@ -91,7 +91,7 @@ def check_programs(root, output, dirs):
              "-c:v", "ffv1", "-level", "3", "-g", "3", "-y", video], root)
         compare("FFV1 Matroska", video.read_bytes())
 
-    # All four files were checked byte for byte. Feed the all-MetalC file
+    # All four files were checked byte for byte. Feed the all-CMetal file
     # to Clang and the Clang file to the other three pairs.
     for index, folder in enumerate(dirs):
         video = output / ("video0.mkv" if index else "video3.mkv")

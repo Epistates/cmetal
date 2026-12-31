@@ -11,7 +11,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = Path(os.environ.get("METALC", ROOT / "build/metalc")).resolve()
+CLI = Path(os.environ.get("CMETAL", ROOT / "build/cmetal")).resolve()
 MANIFEST = ROOT / "tests/pipelines.mtlp-json"
 
 
@@ -93,7 +93,7 @@ def check(root):
             assert result.returncode == 1 and error in result.stderr, result
         else:
             assert result.returncode == 0 and not result.stderr, result
-        assert not list(scratch.glob(".metalc.*")), "leaked private staging directory"
+        assert not list(scratch.glob(".cmetal.*")), "leaked private staging directory"
         return result.stdout
 
     archive, stamp = root / "build/device.metallib", root / "build/device.json"
@@ -159,5 +159,5 @@ def check(root):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="metalc-archive-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cmetal-archive-") as tmp:
         check(Path(tmp).resolve())

@@ -1,4 +1,4 @@
-"""Compare zlib's unmodified C library and drivers compiled by MetalC and Clang."""
+"""Compare zlib's unmodified C library and drivers compiled by CMetal and Clang."""
 import argparse
 import gzip
 import os
@@ -58,7 +58,7 @@ def execute(path, *args, data=b""):
 def samples():
     rng = random.Random(431)
     noise = rng.getrandbits(1 << 19).to_bytes(65536, "little")
-    block = (b"MetalC" * 4096 + noise + bytes(3054)) * 12
+    block = (b"CMetal" * 4096 + noise + bytes(3054)) * 12
     return [noise[:n] for n in (0, 1, 63, 64, 65, 32767, 32768, 65535, 65536)] + [block[:(1 << 20) + 17]]
 
 
@@ -157,20 +157,20 @@ def main():
     src = Path(os.getenv("ZLIB_SRC", ROOT / "build/upstream/zlib-1.3.1")).resolve()
     if not (src / "test/infcover.c").is_file():
         parser.error(f"missing zlib at {src}. Run make fetch-zlib or set ZLIB_SRC.")
-    cc = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
+    cc = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
     mode = "--verify" if args.verify else "--cpu"
     print(f"Testing {src} with {cc.name} {mode}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="metalc-zlib-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cmetal-zlib-") as tmp:
         root = Path(tmp)
         expected = build(root / "clang", [*CLANG, "-std=c99", "-O2"], src)
-        actual = build(root / "metalc", [cc, mode, "--repeat", "2"], src)
+        actual = build(root / "cmetal", [cc, mode, "--repeat", "2"], src)
         if not expected or actual != expected:
             raise SystemExit(f"library exports differ: {sorted(set(actual) ^ set(expected))}")
         print(f"ok   {len(LIBRARY)} zlib objects, {len(actual)} exported definitions", flush=True)
         check_make(root / "make", src, cc, mode)
         inputs = samples()
         oracle = None
-        tools = {"clang": CLANG, "metalc": [cc]}
+        tools = {"clang": CLANG, "cmetal": [cc]}
         partial_link(root / "partial", [cc, mode], src, expected)
         libraries = {**tools, "partial": [cc]}
         for library, linker in libraries.items():

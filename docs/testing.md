@@ -1,6 +1,6 @@
-# Testing MetalC
+# Testing CMetal
 
-[MetalC](../README.md) · [All guides](../README.md#documentation)
+[CMetal](../README.md) · [All guides](../README.md#documentation)
 
 Run commands from the project root on an Apple silicon Mac with [Xcode and the Metal toolchain](guide.md#run-it). Use Python 3.9 or later. The test drivers use the standard library. Tests compile and execute local programs, so run them with trusted inputs.
 
@@ -15,12 +15,13 @@ Start with `make test`. On a Mac with a visible GPU, follow with `make test-meta
 
 | Command | What it checks |
 | --- | --- |
+| `make demo` | Compiles and links Fibonacci with Metal, prints the CLI commands and compiler work counts, then checks the sequence. Xcode runs this as `testQuickStart` |
 | `make test` | Builds the Metal library, runs the shared passes on the CPU, links and executes native code, and compares results with Clang |
 | `make test-metal` | Runs the same suite with Metal and CPU object and diagnostic comparisons |
 | `make test-archive` | Standalone CLI, tool selection, corrupt cache recovery, pipeline validation and cancellation using simulated tools. Included in `make test` |
 | `make test-sdk` | [C and Swift clients](sdk.md) on CPU, ABI, virtual sources, object parity with the CLI, Clang linkage, concurrency and diagnostics |
 | `make test-sdk-metal` | Same clients with Metal and CPU comparison. Xcode's `testSDK` also runs the Swift work-count client |
-| `make sdk-stats` | File and in-memory requests with byte comparisons and no elapsed times. Use `METALC_MODE=--verify` on a GPU |
+| `make sdk-stats` | File and in-memory requests with byte comparisons and no elapsed times. Use `CMETAL_MODE=--verify` on a GPU |
 | `make profile-sdk` | [Profile](sdk.md#metal-verification-and-profiling) a new and a resident SDK session on a quiet machine |
 | `make test-sanitize` | Runs the CPU suite and C SDK client with AddressSanitizer and UndefinedBehaviorSanitizer. Use `make test-sdk-sanitize` for just the C client |
 | `make test-boot` or `make test-boot-metal` | Links ELF64 images, verifies DWARF, boots C programs with one, two and four virtual CPUs and optionally decompresses data with zlib |
@@ -39,7 +40,7 @@ Start with `make test`. On a Mac with a visible GPU, follow with `make test-meta
 To check how much work the compiler performs during a busy session, use `--stats`. It reports counts on stderr without collecting a benchmark sample. The preprocessor reports active visits, skipped visits, header cache hits, host requests, macro replacement cache hits, rescans and token moves. One move copies one existing token to make room for a replacement or close a gap in the expansion buffer. A preprocessing step counts a line or a token visited during expansion. Shared steps and guarded steps count work skipped by prefix copies and include guards. The preprocessor still charges these steps against each input's limit. The compiler reports object bytes, instruction bytes across all code sections, inlined calls, tail calls, new allocations, retained capacity and private definitions removed. The shared source count reports expanded bytes the compiler read directly from the Metal preprocessing buffer. It excludes plain inputs and any text copied into a separate source buffer. The shared scratch count shows how many bytes the current batch reuses for parser state and object output. Shared state and shared token counts report retained storage reused across preprocessing and compilation. The symbol slot count describes the final attempt of this batch. The symbol bytes avoided compare retained capacity with reserving the maximum number of symbols for every file. These figures measure buffer capacity, which may differ from physical memory use. For larger batches, Metal also reports the numbers of parse, initializer and symbol jobs. The scheduled thread count includes the GPU scheduler and padding in the final threadgroup. The direct count models the same passes with two threads per source chunk, capped at 4,096 for each parser pass. A thread can process several symbols. These counts describe grid sizes and cannot predict elapsed time. Run the same batch twice to see how the header cache and buffers behave on the second pass.
 
 ```sh
-./build/metalc --verify --stats --repeat 2 -c examples/polygon.c -o build/polygon.o
+./build/cmetal --verify --stats --repeat 2 -c examples/polygon.c -o build/polygon.o
 python3 tests/bench.py --stats --files 64 --headers
 ```
 
@@ -49,14 +50,14 @@ For a timing run, pass `--repeat 7 --profile -c`. Each batch runs seven times be
 
 The [group driver](../tests/test.py) lists the cases in execution order. The [topic modules](../tests/compiler_cases) share a [worker harness](../tests/compiler_cases/harness.py). To add a regression, put it next to related cases and call it from the matching group.
 
-Press **Ctrl+C** once to stop a running compiler suite. The [test driver](../tests/test.py) stops its worker, removes the test directory and scratch files, prints `MetalC tests interrupted.` and exits with status 130. Make can also print `Error 130` or an interrupt message. This means the run was canceled. Only a completed run establishes a pass.
+Press **Ctrl+C** once to stop a running compiler suite. The [test driver](../tests/test.py) stops its worker, removes the test directory and scratch files, prints `CMetal tests interrupted.` and exits with status 130. Make can also print `Error 130` or an interrupt message. This means the run was canceled. Only a completed run establishes a pass.
 
 Rerun `make test-metal-archive` to start the full suite again. A matching device archive is reused. If you stopped archive preparation, rerun the same command to finish it. You don’t need to clean the build directory.
 
 To repeat just one group after preparing the archive, run
 
 ```sh
-METALC_BINARY_ARCHIVE="$PWD/build/device.metallib" \
+CMETAL_BINARY_ARCHIVE="$PWD/build/device.metallib" \
   python3 -B tests/test.py --verify frontend
 ```
 
@@ -97,19 +98,19 @@ Remove the `-metal` suffix to use the shared CPU passes. The Xcode equivalents a
 | Project | What the test checks |
 | --- | --- |
 | [gpucc](../tests/reference.py) | At `-O0`, `-O1` and `-O2`, all 39 C99 checks match Clang with each linker and the unmodified kernel-feature program passes with dead stripping and a strong override of a weak function |
-| [zlib 1.3.1](../tests/zlib_check.py) | All 15 library files plus `example`, `infcover`, `minigzip` and an extra [round-trip test](../tests/zlib_roundtrip.c). Mix Clang and MetalC drivers with individual objects, a combined object and versioned dylibs in twelve builds. Compare 105 exports, gzip output, checksums and 40 compressed streams and decode them independently. Run the upstream parallel Make `teststatic` target through `--build` |
+| [zlib 1.3.1](../tests/zlib_check.py) | All 15 library files plus `example`, `infcover`, `minigzip` and an extra [round-trip test](../tests/zlib_roundtrip.c). Mix Clang and CMetal drivers with individual objects, a combined object and versioned dylibs in twelve builds. Compare 105 exports, gzip output, checksums and 40 compressed streams and decode them independently. Run the upstream parallel Make `teststatic` target through `--build` |
 | [Lua 5.4.7](../tests/lua_check.py) | All 34 C files including `lua.c` and `luac.c`. Compare exports and bytecode for 33 upstream scripts across eight builds including the Metal linker, exchange stripped chunks and run the portable user suite with `_U=true` through both switch and computed-goto interpreters |
 | [Zstandard 1.5.6](../tests/zstd_check.py) | All 32 non-legacy library files and 10 upstream examples. Compare 60 frames across six compression levels, decode upstream fixtures, train and use a dictionary, and run two clients on a shared pool |
 | [Mbed TLS 2.28.9](../tests/mbedtls_check.py) | Build all 99 library files and the upstream self-test. Compare 1,171 exported definitions and all 26 non-timing suites across all 16 combinations of caller and three archives |
 | [SQLite 3.47.2](../tests/sqlite_check.py) | Build the amalgamation and command-line shell, check exported names and exchange databases across all four compiler pairings and a fifth build linked on Metal. Compare database and dump bytes, restore from SQL and verify indexes, joins, triggers, window functions, JSON, savepoints, WAL and integrity checks |
-| [libpng 1.6.59](../tests/libpng_check.py) | Compile the portable and NEON library with zlib. Run five upstream test programs, including 51 PNGSuite inputs. Compare 95 [image round trips](../tests/png_roundtrip.c) across nine builds, including a 34-source executable linked by MetalC |
+| [libpng 1.6.59](../tests/libpng_check.py) | Compile the portable and NEON library with zlib. Run five upstream test programs, including 51 PNGSuite inputs. Compare 95 [image round trips](../tests/png_roundtrip.c) across nine builds, including a 34-source executable linked by CMetal |
 | [PCRE2 10.50](../tests/pcre2_check.py) | Compile all 31 library files for each of the 8-, 16- and 32-bit interpreters. Compare 449 exports. Run the upstream library and grep suites in all four caller/library combinations. Check Unicode capture offsets and substitutions in [C11](../tests/pcre2_unicode.c) |
 | [FFmpeg 7.1](../tests/ffmpeg_check.py) | Compile all 103 portable C files in `libavutil` and `libswscale`. Compare exports, run 25 upstream test programs, check 18 FATE references and compare [76 images](../tests/ffmpeg_pixels.c) across eight combinations of caller and libraries |
-| [TinyCC](../tests/tinycc_check.py) | Build the split and single-file compilers, then use them to rebuild TinyCC. Compare the second and third compilers byte for byte and check 27 upstream programs, including arm64 assembly. Compare 94 programs compiled directly with Clang and MetalC, including generic selections, statement expressions, packed bit-fields, variable-length arrays and thread-local storage. Check 87 of these and two additional MetalC programs against upstream fixtures. Run two more upstream programs in eight mixed object and dylib builds |
+| [TinyCC](../tests/tinycc_check.py) | Build the split and single-file compilers, then use them to rebuild TinyCC. Compare the second and third compilers byte for byte and check 27 upstream programs, including arm64 assembly. Compare 94 programs compiled directly with Clang and CMetal, including generic selections, statement expressions, packed bit-fields, variable-length arrays and thread-local storage. Check 87 of these and two additional CMetal programs against upstream fixtures. Run two more upstream programs in eight mixed object and dylib builds |
 
 For local copies, set `ZLIB_SRC` to the [zlib source tree](https://zlib.net/fossils/), `LUA_SRC` to the [Lua release](https://www.lua.org/ftp/)'s `src` directory, `LUA_TESTS` to the matching [test suite](https://www.lua.org/tests/) containing `all.lua` and `ZSTD_SRC` to a [Zstandard release](https://github.com/facebook/zstd/releases/tag/v1.5.6) containing `lib`, `examples` and `tests`. Set `SQLITE_SRC` to the [SQLite amalgamation](https://www.sqlite.org/releaselog/3_47_2.html) directory containing `sqlite3.c`, `sqlite3.h` and `shell.c`. These checks exercise correctness and binary compatibility. They have no speed thresholds.
 
-Zstandard's test enables pthreads and checks that MetalC emits Arm64 `prfm` instructions from [Zstandard's prefetch macros](https://github.com/facebook/zstd/blob/v1.5.6/lib/common/compiler.h). It defines `ZSTD_NO_INTRINSICS` to keep [the choice of match finder](https://github.com/facebook/zstd/blob/v1.5.6/lib/compress/zstd_compress.c#L236-L254) consistent across Clang and MetalC.
+Zstandard's test enables pthreads and checks that CMetal emits Arm64 `prfm` instructions from [Zstandard's prefetch macros](https://github.com/facebook/zstd/blob/v1.5.6/lib/common/compiler.h). It defines `ZSTD_NO_INTRINSICS` to keep [the choice of match finder](https://github.com/facebook/zstd/blob/v1.5.6/lib/compress/zstd_compress.c#L236-L254) consistent across Clang and CMetal.
 
 Set `MBEDTLS_SRC` to the root of [Mbed TLS 2.28.9](https://github.com/Mbed-TLS/mbedtls/releases/tag/v2.28.9). This historical version matches gpucc's compiler fixture. The fetcher extracts the build inputs and the upstream self-test. The test runs offline with `--exclude timing` and compares the complete output with Clang. Treat this as a compiler compatibility check only.
 
@@ -121,15 +122,15 @@ Set `FFMPEG_SRC` to an unpacked [FFmpeg 7.1 release](https://ffmpeg.org/releases
 
 The same test compiles FFmpeg's unmodified [Arm64 CABAC header](https://github.com/FFmpeg/FFmpeg/blob/n7.1/libavcodec/aarch64/cabac.h) separately. A [state comparison](../tests/ffmpeg_cabac_check.c) checks 524,288 H.264 bit decisions against FFmpeg's portable C code, including aligned and unaligned input and end-of-buffer refills. This leaves the configuration of the library builds unchanged.
 
-The test also builds FFmpeg's [H.263 NEON implementation](https://github.com/FFmpeg/FFmpeg/blob/n7.1/libavcodec/neon/mpegvideo.c) with a separate configuration header. A [driver](../tests/ffmpeg_neon.c) enables the callbacks, varies the coefficient count and quantizer and checks unaligned 128-bit copy and zero operations. All four Clang and MetalC pairings must match a scalar model of the pinned kernel on 9,920 blocks.
+The test also builds FFmpeg's [H.263 NEON implementation](https://github.com/FFmpeg/FFmpeg/blob/n7.1/libavcodec/neon/mpegvideo.c) with a separate configuration header. A [driver](../tests/ffmpeg_neon.c) enables the callbacks, varies the coefficient count and quantizer and checks unaligned 128-bit copy and zero operations. All four Clang and CMetal pairings must match a scalar model of the pinned kernel on 9,920 blocks.
 
 FFmpeg uses `-Wno-pointer-sign`. This opt-in flag permits assignments, calls, initializers and returns between single pointers to corresponding signed and unsigned integer types. It includes plain `char`. Qualifier, rank and pointer-depth checks still apply. The default and `-Wpointer-sign` reject these conversions.
 
 ### Bootstrap TinyCC
 
-Use `make fetch-tinycc` for the [pinned TinyCC sources](https://github.com/TinyCC/tinycc/tree/ec246b34fea6d0ff5851f954194a9cfa392067ce) or set `TINYCC_SRC` to that checkout. The check runs `configure` in separate build directories and leaves the source tree untouched. Apple Clang and MetalC each build the header generator, compiler and `libtcc.a`. The resulting compilers build their own runtime archives and compile and link the next two generations of TinyCC for AArch64 Darwin.
+Use `make fetch-tinycc` for the [pinned TinyCC sources](https://github.com/TinyCC/tinycc/tree/ec246b34fea6d0ff5851f954194a9cfa392067ce) or set `TINYCC_SRC` to that checkout. The check runs `configure` in separate build directories and leaves the source tree untouched. Apple Clang and CMetal each build the header generator, compiler and `libtcc.a`. The resulting compilers build their own runtime archives and compile and link the next two generations of TinyCC for AArch64 Darwin.
 
-To inspect the products, run `python3 tests/tinycc_check.py --verify --keep` or substitute `--cpu`. The script prints the directory under `build/`. In its `metalc` subdirectory, `tcc` and `single` are the compilers built by MetalC. Compare `second/tcc` with `third/tcc` using `cmp`. Both are native arm64 Mach-O executables. TinyCC uses ELF internally for its intermediate object files.
+To inspect the products, run `python3 tests/tinycc_check.py --verify --keep` or substitute `--cpu`. The script prints the directory under `build/`. In its `cmetal` subdirectory, `tcc` and `single` are the compilers built by CMetal. Compare `second/tcc` with `third/tcc` using `cmp`. Both are native arm64 Mach-O executables. TinyCC uses ELF internally for its intermediate object files.
 
 ### Build FFmpeg and ffprobe
 
@@ -141,20 +142,20 @@ make test-ffmpeg-full-metal    # or make test-ffmpeg-full for the CPU implementa
 make test-ffmpeg-full-metal FFMPEG_OPT=-O2
 ```
 
-The [test program](../tests/ffmpeg_roundtrip.c) checks registration tables, cropping and flipping, sample-rate conversion and 33 lossless streams from ten encoders. It checks decoded timestamps and pixels against the input, compares container bytes with Clang and exercises each MetalC library linked to the other six Clang libraries.
+The [test program](../tests/ffmpeg_roundtrip.c) checks registration tables, cropping and flipping, sample-rate conversion and 33 lossless streams from ten encoders. It checks decoded timestamps and pixels against the input, compares container bytes with Clang and exercises each CMetal library linked to the other six Clang libraries.
 
-The [command-line test](../tests/ffmpeg_cli_check.py) builds both tools with all four combinations of Clang and MetalC programs and libraries. It generates nine frames, crops and flips them, writes an FFV1 Matroska file and compares decoded pixels with an independent calculation. It also checks an exact three-frame seek and `ffprobe` JSON.
+The [command-line test](../tests/ffmpeg_cli_check.py) builds both tools with all four combinations of Clang and CMetal programs and libraries. It generates nine frames, crops and flips them, writes an FFV1 Matroska file and compares decoded pixels with an independent calculation. It also checks an exact three-frame seek and `ffprobe` JSON.
 
-To keep the resulting tools, use `make prepare-ffmpeg-full` once, then run all 22 `testFFmpegFull*` tests in the `metalc` scheme. Run `make check-ffmpeg-full-metal` to link the results, check the programs and print their directory. Each preparation creates a fresh reference build in `build/ffmpeg-full/`. Keep the upstream source tree unchanged between steps. Changes to compiler sources or the test driver require running all 22 groups again.
+To keep the resulting tools, use `make prepare-ffmpeg-full` once, then run all 22 `testFFmpegFull*` tests in the `cmetal` scheme. Run `make check-ffmpeg-full-metal` to link the results, check the programs and print their directory. Each preparation creates a fresh reference build in `build/ffmpeg-full/`. Keep the upstream source tree unchanged between steps. Changes to compiler sources or the test driver require running all 22 groups again.
 
 Use `make prepare-ffmpeg-full FFMPEG_OPT=-O2` to select the higher optimization level for Xcode. The preparation saves the level beside the build plan. Each group sends the level in its worker requests and checks the optimizer counters. Object directories separate CPU and Metal runs at each level. Without a saved setting the default is `-O1`.
 
 ### Run gpucc's kernel-feature test
 
-The fixture is a user-space C program. It checks the language and object-file features some kernel code uses. MetalC produces a native macOS executable.
+The fixture is a user-space C program. It checks the language and object-file features some kernel code uses. CMetal produces a native macOS executable.
 
 ```sh
-./build/metalc --verify -std=gnu99 -funsigned-char \
+./build/cmetal --verify -std=gnu99 -funsigned-char \
     "${GPUCC:-../reference/gpucc}/tests/kernel_features_test.c" -o build/kernel-features
 ./build/kernel-features
 # KERNEL FEATURES TEST: ALL PASSED
@@ -168,12 +169,12 @@ A declaration can name an exact linker symbol with `__asm__`. For example, Darwi
 
 ## Build a SQLite shell
 
-This builds both SQLite translation units with MetalC, compares the objects with its CPU implementation and links them into a native executable. The [SQLite build options](https://www.sqlite.org/compile.html) keep thread safety enabled, omit dynamically loaded extensions and use the standard allocator on macOS.
+This builds both SQLite translation units with CMetal, compares the objects with its CPU implementation and links them into a native executable. The [SQLite build options](https://www.sqlite.org/compile.html) keep thread safety enabled, omit dynamically loaded extensions and use the standard allocator on macOS.
 
 ```sh
 make fetch-sqlite
 src=build/upstream/sqlite-amalgamation-3470200
-./build/metalc --verify -D_GNU_SOURCE -DHAVE_STDINT_H=1 -DSQLITE_THREADSAFE=1 \
+./build/cmetal --verify -D_GNU_SOURCE -DHAVE_STDINT_H=1 -DSQLITE_THREADSAFE=1 \
     -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_WITHOUT_ZONEMALLOC -I "$src" \
     "$src/sqlite3.c" "$src/shell.c" -o build/sqlite3
 ./build/sqlite3 -batch -init /dev/null :memory: 'SELECT sqlite_version(), 6*7;'

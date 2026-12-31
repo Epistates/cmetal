@@ -1,6 +1,6 @@
 # C examples
 
-[MetalC](../README.md) · [All guides](../README.md#documentation)
+[CMetal](../README.md) · [All guides](../README.md#documentation)
 
 Run commands from the project root.
 
@@ -36,14 +36,14 @@ Run commands from the project root.
 [polygon.c](../examples/polygon.c) rotates and scales a 3–4–5 triangle, then computes its area and perimeter. A function pointer selects the transform. The callback returns a pair of doubles, uses a two-dimensional matrix and constructs a point with a compound literal. The caller holds the transformed vertices in a variable-length array.
 
 ```sh
-./build/metalc --verify examples/polygon.c -o build/polygon
+./build/cmetal --verify examples/polygon.c -o build/polygon
 ./build/polygon
 # area 24.0  perimeter 24.0
 ```
 
 `_Float16` uses 16 bits and accepts `f16` and `F16` suffixes. `float` uses 32 bits. `double` and `long double` use 64 bits on [Apple arm64](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms). Decimal and hexadecimal constants are accepted, including `0.1f` and `0x1.8p-2`. The compiler uses integer operations for literal conversion and constant folding on Metal. The generated program uses native floating-point instructions and can call libSystem math functions.
 
-Use an explicit `(double)` cast to pass a half-precision value through `...` to another compiler, including to `printf`. MetalC follows [Clang’s documented rule](https://clang.llvm.org/docs/LanguageExtensions.html#half-precision-floating-point) and keeps a bare `_Float16` variadic argument at its original width. In local arm64 tests, Apple Clang 21 passed it as a half at `-O0` and a double at `-O1` and `-O2`.
+Use an explicit `(double)` cast to pass a half-precision value through `...` to another compiler, including to `printf`. CMetal follows [Clang’s documented rule](https://clang.llvm.org/docs/LanguageExtensions.html#half-precision-floating-point) and keeps a bare `_Float16` variadic argument at its original width. In local arm64 tests, Apple Clang 21 passed it as a half at `-O0` and a double at `-O1` and `-O2`.
 
 ## Compute with complex numbers
 
@@ -52,25 +52,25 @@ Use `<complex.h>` for `float complex`, `double complex`, `long double complex`, 
 The [spectrum example](../examples/spectrum.c) computes an eight-point discrete Fourier transform. A cosine with two cycles in eight samples has nonzero magnitude in bins 2 and 6.
 
 ```sh
-./build/metalc --verify examples/spectrum.c -o build/spectrum
+./build/cmetal --verify examples/spectrum.c -o build/spectrum
 ./build/spectrum
 # bin 2  magnitude 4.0
 # bin 6  magnitude 4.0
 ```
 
-`creal(z)` and `cimag(z)` read the components of a `double complex` value. `CMPLX(x, y)` constructs a value directly, preserving signed zeros and infinities. MetalC also accepts `__real__`, `__imag__`, `__builtin_complex` and floating imaginary literals such as `2.5i` and `1.0iF`. Use the usual Clang link command when linking a standalone object so the compiler runtime is available.
+`creal(z)` and `cimag(z)` read the components of a `double complex` value. `CMPLX(x, y)` constructs a value directly, preserving signed zeros and infinities. CMetal also accepts `__real__`, `__imag__`, `__builtin_complex` and floating imaginary literals such as `2.5i` and `1.0iF`. Use the usual Clang link command when linking a standalone object so the compiler runtime is available.
 
 ## Use Arm NEON vectors
 
 [neon.c](../examples/neon.c) brightens 16 bytes at a time with a saturating add. A sample of 240 becomes 255 after an increase of 24. The scalar loop handles the last three bytes.
 
 ```sh
-./build/metalc --verify -O1 examples/neon.c -o build/neon
+./build/cmetal --verify -O1 examples/neon.c -o build/neon
 ./build/neon
 # 24 40 56 72 88 104 120 136 152 168 184 200 216 232 248 255 255 255 255
 ```
 
-The Metal kernels compile the program. Its Arm64 machine code uses the CPU's SIMD registers. Include `<arm_neon.h>` explicitly for the supported subset of the [Arm Neon intrinsics](https://arm-software.github.io/acle/neon_intrinsics/advsimd.html). MetalC leaves `__ARM_NEON` undefined so code that expects the complete intrinsic library can keep its portable path.
+The Metal kernels compile the program. Its Arm64 machine code uses the CPU's SIMD registers. Include `<arm_neon.h>` explicitly for the supported subset of the [Arm Neon intrinsics](https://arm-software.github.io/acle/neon_intrinsics/advsimd.html). CMetal leaves `__ARM_NEON` undefined so code that expects the complete intrinsic library can keep its portable path.
 
 - The [built-in header](../src/neon_headers.h) supplies 64- and 128-bit vectors of signed and unsigned 8-, 16-, 32- and 64-bit integers, `float` and `double`. Use `vld1` and `vst1` for buffers without vector alignment.
 - Available families include duplicate, combine, low and high halves, reinterpretation, arithmetic, saturating arithmetic, bit selection, comparisons, variable shifts, byte reversal, bit counts, square root and fused multiply-add. Each family supports selected lane types. Use `vext` for lane extraction, `vaddl`, `vsubl`, `vmull`, `vabdl` and `vmovl` for widening, and `vmovn`, `vqmovn` and `vqmovun` for narrowing. Polynomial and half-precision types are outside this header.
@@ -78,11 +78,11 @@ The Metal kernels compile the program. Its Arm64 machine code uses the CPU's SIM
 - Declare your own short vector with `typedef unsigned int Words __attribute__((vector_size(16)));`. [GNU vector_size](https://gcc.gnu.org/onlinedocs/gcc/Vector-Extensions.html) specifies bytes. The [Clang spellings](https://clang.llvm.org/docs/LanguageExtensions.html#vectors-and-extended-vectors) `ext_vector_type` and `neon_vector_type` specify lanes. The size must be a literal and the total width must be 8 or 16 bytes.
 - Use positional initializers, indexed reads and writes, casts between equal-width vectors, comparisons, addition, subtraction and multiplication. Integer vectors also support bitwise operators and shifts. Floating vectors support division. Scalar broadcasts accept compatible types and representable literals. A lane has no independently addressable location. Swizzles, vector conditions, integer division and remainder are unsupported.
 
-[The mixed ABI test](../tests/vector_abi.c) passes vectors and aggregates between Clang and MetalC through callbacks, variadic functions, registers and stack slots. The language suite compares 1,383 intrinsic names and vector expressions with Clang. It checks transfers at both edges of a readable page surrounded by inaccessible memory.
+[The mixed ABI test](../tests/vector_abi.c) passes vectors and aggregates between Clang and CMetal through callbacks, variadic functions, registers and stack slots. The language suite compares 1,383 intrinsic names and vector expressions with Clang. It checks transfers at both edges of a readable page surrounded by inaccessible memory.
 
 ## Use Arm64 assembly
 
-MetalC implements a subset of [GNU extended assembly](https://gcc.gnu.org/onlinedocs/gcc/Extended-Asm.html) directly in the compiler. Use `__asm__` or `__asm` in C99 and `asm` in GNU99. For example, this function returns the carry from a 32-bit addition and stores the sum.
+CMetal implements a subset of [GNU extended assembly](https://gcc.gnu.org/onlinedocs/gcc/Extended-Asm.html) directly in the compiler. Use `__asm__` or `__asm` in C99 and `asm` in GNU99. For example, this function returns the carry from a 32-bit addition and stores the sum.
 
 ```c
 int add_with_carry(unsigned *sum, unsigned rhs) {
@@ -97,7 +97,7 @@ int add_with_carry(unsigned *sum, unsigned rhs) {
 The [Arm64 fixture](../tests/arm64_asm.c) exercises the assembly features of gpucc's x86-specific test with native instructions and the Darwin calling convention. Run it on its own with
 
 ```sh
-./build/metalc --verify -std=gnu99 tests/arm64_asm.c -o build/arm64-asm
+./build/cmetal --verify -std=gnu99 tests/arm64_asm.c -o build/arm64-asm
 ./build/arm64-asm
 ```
 
@@ -125,14 +125,14 @@ int next_id(void) {
 
 At block scope, add `static` for a private variable or `extern` to refer to a definition elsewhere. Repeat the thread-local specifier on every declaration. At runtime, `&last_error` selects the calling thread's copy. Use that address only while the owning thread is alive. A static initializer cannot take this address. Thread-local definitions use dedicated Mach-O sections and cannot have a custom section or alias.
 
-The [pthread test](../tests/thread_local.c) keeps 12 workers alive together, compares their addresses and checks the values after each of two waves. Run `make test-tinycc` to check variables exported from a Clang or MetalC object and a dynamic library.
+The [pthread test](../tests/thread_local.c) keeps 12 workers alive together, compares their addresses and checks the values after each of two waves. Run `make test-tinycc` to check variables exported from a Clang or CMetal object and a dynamic library.
 
 ### Use C11 threads
 
 Include `<threads.h>` to start an `int (*)(void *)` worker with `thrd_create` and recover its return value with `thrd_join`. The [threading example](../tests/threads.c) uses all four mutex configurations, condition variables, thread-specific destructors, `thread_local`, `call_once`, sleep and yield. It prints a deterministic summary.
 
 ```sh
-./build/metalc --verify -std=c11 -O2 -fuse-ld=metal tests/threads.c -o build/threads
+./build/cmetal --verify -std=c11 -O2 -fuse-ld=metal tests/threads.c -o build/threads
 ./build/threads
 # 48 workers, 14400 increments, 192 destructor calls
 ```
@@ -157,7 +157,7 @@ unsigned release_reader(void) {
 
 Direct read-modify-write expressions support `++`, `--`, `+=`, `-=`, `&=`, `|=` and `^=` with integer operands on non-boolean atomic integers. The `_Atomic` subset excludes pointers, floating-point objects, aggregates and bit-fields.
 
-For ordinary, naturally aligned integers and pointers, MetalC also accepts the [GNU atomic built-ins](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html). Use `__atomic_load_n`, `__atomic_store_n`, `__atomic_exchange_n` and `__atomic_compare_exchange_n` for scalar access. For updates, `__atomic_fetch_add` returns the old value and `__atomic_add_fetch` returns the new one. Both forms also support `sub`, `and`, `or`, `xor` and `nand`. Pointer increments count **bytes**. For example, advance a `long *cursor` by one element with `__atomic_add_fetch(&cursor, sizeof *cursor, __ATOMIC_ACQ_REL)`. The [mixed-compiler test](../tests/gnu_atomics.c) covers these operations, byte locks and fences.
+For ordinary, naturally aligned integers and pointers, CMetal also accepts the [GNU atomic built-ins](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html). Use `__atomic_load_n`, `__atomic_store_n`, `__atomic_exchange_n` and `__atomic_compare_exchange_n` for scalar access. For updates, `__atomic_fetch_add` returns the old value and `__atomic_add_fetch` returns the new one. Both forms also support `sub`, `and`, `or`, `xor` and `nand`. Pointer increments count **bytes**. For example, advance a `long *cursor` by one element with `__atomic_add_fetch(&cursor, sizeof *cursor, __ATOMIC_ACQ_REL)`. The [mixed-compiler test](../tests/gnu_atomics.c) covers these operations, byte locks and fences.
 
 ## Select an expression by type
 
@@ -175,9 +175,9 @@ Array and function names convert to pointers. Top-level qualifiers drop out and 
 [uppercase.c](../examples/uppercase.c) reads a command-line argument, copies it into a bounded local array, uppercases ASCII letters through a pointer and calls libSystem's `puts`.
 
 ```sh
-./build/metalc --verify examples/uppercase.c -o build/uppercase
-./build/uppercase "MetalC on Apple silicon"
-# METALC ON APPLE SILICON
+./build/cmetal --verify examples/uppercase.c -o build/uppercase
+./build/uppercase "CMetal on Apple silicon"
+# CMETAL ON APPLE SILICON
 ```
 
 ## Use a variable number of arguments
@@ -185,7 +185,7 @@ Array and function names convert to pointers. Top-level qualifiers drop out and 
 [summary.c](../examples/summary.c) defines a variadic function, reads each measurement through a `va_list` and calls libSystem's `printf`.
 
 ```sh
-./build/metalc --verify examples/summary.c -o build/summary
+./build/cmetal --verify examples/summary.c -o build/summary
 ./build/summary
 # north  count=5  range=-4..9  sum=15
 # south  count=3  range=8..11  sum=29
@@ -193,7 +193,7 @@ Array and function names convert to pointers. Top-level qualifiers drop out and 
 
 Use at least one named parameter before `...`. Initialize the list with `va_start(list, last)`, using the name of the final parameter. Fetch the **promoted type** of each argument. For example, use `va_arg(list, int)` for a `short` because the caller promotes it to `int`. Use `va_copy` for a second pass and `va_end` on each initialized list.
 
-The caller and callee must agree on the number and types of values. MetalC checks the named parameters and promotes a variadic `float` to `double`. It leaves the format string and the types of unnamed arguments to the programmer.
+The caller and callee must agree on the number and types of values. CMetal checks the named parameters and promotes a variadic `float` to `double`. It leaves the format string and the types of unnamed arguments to the programmer.
 
 ## Call a function declared with empty parentheses
 
@@ -207,9 +207,9 @@ int measure(signed char channel, float gain) {
 }
 ```
 
-The caller promotes `channel` to `int` and `gain` to `double`. A function pointer such as `int (*p)()` follows the same rules. Only use this form with nonvariadic functions whose parameter types agree with the promoted arguments. A parameter written as `int fn(int)` adjusts to `int (*fn)(int)`. The [mixed-object test](../tests/unprototyped.c) exercises both forms with Clang and MetalC.
+The caller promotes `channel` to `int` and `gain` to `double`. A function pointer such as `int (*p)()` follows the same rules. Only use this form with nonvariadic functions whose parameter types agree with the promoted arguments. A parameter written as `int fn(int)` adjusts to `int (*fn)(int)`. The [mixed-object test](../tests/unprototyped.c) exercises both forms with Clang and CMetal.
 
-For older C sources, MetalC also accepts [identifier-list definitions](../tests/identifier_parameters.c) with explicit types.
+For older C sources, CMetal also accepts [identifier-list definitions](../tests/identifier_parameters.c) with explicit types.
 
 ```c
 int sample(channel, gain)
@@ -227,7 +227,7 @@ Call order follows the names in parentheses. The function receives an `int` and 
 [sort.c](../examples/sort.c) copies the command-line argument pointers into a new array, sorts the copy with `strcmp` and frees the array. The strings stay in their original locations.
 
 ```sh
-./build/metalc --verify examples/sort.c -o build/sort
+./build/cmetal --verify examples/sort.c -o build/sort
 ./build/sort pear plum apple
 # apple
 # pear
@@ -256,10 +256,10 @@ Implicit conversions preserve qualifiers on the immediate target. A `const int *
 [ports.c](../examples/ports.c) uses an array to simulate a device with two byte registers. The program reads the data byte even when the status marks it invalid. In that branch, `(void)port->data` keeps the load and discards its result.
 
 ```sh
-./build/metalc --verify examples/ports.c -o build/ports
+./build/cmetal --verify examples/ports.c -o build/ports
 ./build/ports
 # OK
-./build/metalc --verify -c examples/ports.c -o build/ports.o
+./build/cmetal --verify -c examples/ports.c -o build/ports.o
 otool -tv build/ports.o
 ```
 
@@ -279,7 +279,7 @@ An update such as `(*p)++` reads and writes the target once at its declared widt
 [bytes.c](../examples/bytes.c) prints the four bytes of `0x12345678` in memory order. Apple silicon stores the least significant byte first.
 
 ```sh
-./build/metalc --verify examples/bytes.c -o build/bytes
+./build/cmetal --verify examples/bytes.c -o build/bytes
 ./build/bytes
 # 78 56 34 12
 ```
@@ -295,14 +295,14 @@ unsigned char second_byte(const unsigned *p) {
 
 Use a character pointer to inspect an object's representation. Other accesses require suitable alignment and a compatible object type. A cast can remove `const`, but writing to an object originally defined as `const` still has undefined behavior.
 
-MetalC accepts casts between object pointers, including `void *`. Explicit integer-to-pointer casts extend signed or unsigned values to the full address width. Use `intptr_t` or `uintptr_t` for the reverse conversion. A direct cast of an integer constant zero to `void *` also acts as a null pointer constant. For example, `flag ? p : (void *)0` keeps the type of `p`. If you store that null pointer in a `void *` variable first, the same conditional with the variable produces a pointer to possibly qualified `void`. A typed null such as `(int *)0` follows the usual `int *` compatibility rules.
+CMetal accepts casts between object pointers, including `void *`. Explicit integer-to-pointer casts extend signed or unsigned values to the full address width. Use `intptr_t` or `uintptr_t` for the reverse conversion. A direct cast of an integer constant zero to `void *` also acts as a null pointer constant. For example, `flag ? p : (void *)0` keeps the type of `p`. If you store that null pointer in a `void *` variable first, the same conditional with the variable produces a pointer to possibly qualified `void`. A typed null such as `(int *)0` follows the usual `int *` compatibility rules.
 
 ## Dispatch on an integer
 
 [quote.c](../examples/quote.c) prints a quoted byte string. It uses grouped `case` labels for quotes and backslashes, named escapes for common whitespace and three-digit octal escapes for other nonprinting bytes.
 
 ```sh
-./build/metalc --verify examples/quote.c -o build/quote
+./build/cmetal --verify examples/quote.c -o build/quote
 ./build/quote
 # "Hello,\nMetal!"
 ./build/quote 'say "hi"'
@@ -313,7 +313,7 @@ A `switch` evaluates its selector once. Case labels accept integer constant expr
 
 In `-std=gnu99`, [case ranges](https://gcc.gnu.org/onlinedocs/gcc/Case-Ranges.html) include both endpoints. Leave spaces around `...` between numbers. For example, `case 1 ... 12:` matches every month number from 1 through 12. Overlapping intervals are an error, including a single case inside an interval. A descending range is empty and its body is still reachable by fallthrough.
 
-At `-O1`, dense groups of keys can use local arm64 branch tables, including groups that cross zero. Sparse groups use a decision tree. Pass `-fno-jump-tables` to keep comparisons throughout, or `-fjump-tables` to restore the default. For a reproducible size comparison on zlib, Lua, SQLite and Zstandard, fetch those projects and run `python3 -B tests/code_size.py --verify` or `--cpu`. The script measures bytes in each object's `__text` section. To compare default `-O1` output with a previous build, add `--baseline /path/to/earlier/metalc`. The baseline runs on the CPU. Use `--tail-calls` instead of `--baseline` to compare sibling calls on and off with one executable.
+At `-O1`, dense groups of keys can use local arm64 branch tables, including groups that cross zero. Sparse groups use a decision tree. Pass `-fno-jump-tables` to keep comparisons throughout, or `-fjump-tables` to restore the default. For a reproducible size comparison on zlib, Lua, SQLite and Zstandard, fetch those projects and run `python3 -B tests/code_size.py --verify` or `--cpu`. The script measures bytes in each object's `__text` section. To compare default `-O1` output with a previous build, add `--baseline /path/to/earlier/cmetal`. The baseline runs on the CPU. Use `--tail-calls` instead of `--baseline` to compare sibling calls on and off with one executable.
 
 Labels fall through in source order. The optional `default` can appear anywhere in the body. Use `break` to exit the nearest switch or loop, or `continue` to advance the nearest enclosing loop. Use an empty statement (`;`) after a final label with no work to do.
 
@@ -352,7 +352,7 @@ int is_word(enum Category category) {
 
 You can also write `enum { READ = 1, WRITE = 2, BOTH = READ | WRITE };` or `typedef enum { OFF, ON } State;`. In the default C99 mode, each enumerator has type `int` and must fit in a signed 32-bit integer. An enum object occupies four bytes. Its representation matches Apple Clang for this range, using signed `int` if any member is negative and `unsigned int` otherwise.
 
-With `-std=gnu99`, enum constants outside the signed 32-bit range can use `unsigned int`, `long` or `unsigned long`. MetalC chooses a representation that can hold every member. A negative value combined with one above `INT64_MAX` is an error.
+With `-std=gnu99`, enum constants outside the signed 32-bit range can use `unsigned int`, `long` or `unsigned long`. CMetal chooses a representation that can hold every member. A negative value combined with one above `INT64_MAX` is an error.
 
 Define enums at file scope or in a block before using them. A nested block can hide an outer tag or constant. Within an enumerator initializer, use integer literals, earlier enumerators, integer casts, `sizeof` on complete types or constant expressions, and the usual integer operators. Put shared definitions in a header. Use a macro for values needed by `#if`, which runs before enum declarations are processed.
 
@@ -404,7 +404,7 @@ Assignments can appear inside expressions. They group from right to left, so `x 
 
 ## Use wide characters
 
-On Apple arm64, `wchar_t` and `wint_t` are both signed 32-bit integers. Prefix a string or character with `L` to store one value per Unicode scalar. MetalC accepts UTF-8 source text and the equivalent `\u` and `\U` escapes. Numeric escapes such as `L'\xFFFFFFFF'` can specify all 32 bits directly.
+On Apple arm64, `wchar_t` and `wint_t` are both signed 32-bit integers. Prefix a string or character with `L` to store one value per Unicode scalar. CMetal accepts UTF-8 source text and the equivalent `\u` and `\U` escapes. Numeric escapes such as `L'\xFFFFFFFF'` can specify all 32 bits directly.
 
 ```c
 #include <wchar.h>
@@ -416,7 +416,7 @@ _Static_assert(sizeof text == 16, "three characters and a terminator");
 One wide literal makes the entire adjacent sequence wide. Use `wcslen(text)` for the number of wide characters before the first zero. This example returns 3. To try wide formatting, conversions and character classification, run the [library test](../tests/wide.c).
 
 ```sh
-./build/metalc --verify tests/wide.c -o build/wide
+./build/cmetal --verify tests/wide.c -o build/wide
 ./build/wide
 ```
 
@@ -425,7 +425,7 @@ One wide literal makes the entire adjacent sequence wide. Use `wcslen(text)` for
 Use `-std=c11` or later for [C11 encoding prefixes](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf). The [test program](../tests/unicode.c) checks arrays, pointers and macros.
 
 ```sh
-./build/metalc --verify -std=c11 tests/unicode.c -o build/unicode
+./build/cmetal --verify -std=c11 tests/unicode.c -o build/unicode
 ./build/unicode
 ```
 
@@ -436,11 +436,11 @@ Use `-std=c11` or later for [C11 encoding prefixes](https://www.open-std.org/jtc
 | `U"🌊"` | `char32_t` (`unsigned int`) | 2 |
 | `L"🌊"` | `wchar_t` (`int`) | 2 |
 
-A prefixed string sets the encoding of adjacent ordinary strings. MetalC rejects conflicting prefixes. The UTF-16 example uses two code units for one scalar. A character constant such as `u'雪'` or `U'🌊'` must fit one code unit. Numeric escapes specify individual code units, including a zero inside a string. The built-in `<uchar.h>` provides the types only. The conversion routines are unavailable in the tested Apple SDK.
+A prefixed string sets the encoding of adjacent ordinary strings. CMetal rejects conflicting prefixes. The UTF-16 example uses two code units for one scalar. A character constant such as `u'雪'` or `U'🌊'` must fit one code unit. Numeric escapes specify individual code units, including a zero inside a string. The built-in `<uchar.h>` provides the types only. The conversion routines are unavailable in the tested Apple SDK.
 
 ## Choose an integer type
 
-MetalC uses the Apple arm64 data model. Plain `char` is signed and is a distinct type from `signed char`. Each row below also accepts the corresponding explicit `signed` spelling.
+CMetal uses the Apple arm64 data model. Plain `char` is signed and is a distinct type from `signed char`. Each row below also accepts the corresponding explicit `signed` spelling.
 
 | Signed type | Unsigned type | Bytes |
 | --- | --- | --- |
@@ -502,7 +502,7 @@ Literals accept decimal, octal and hexadecimal digits with optional `U`, `L` and
 [The inventory example](../examples/inventory.c) uses an unsigned stock count and a 16-bit reorder threshold. It passes a 20-byte item to `afterSale`, assigns the returned copy back into the array and prints the items that need reordering.
 
 ```sh
-./build/metalc --verify examples/inventory.c -o build/inventory
+./build/cmetal --verify examples/inventory.c -o build/inventory
 ./build/inventory
 # Reorder
 # markers
@@ -535,7 +535,7 @@ _Static_assert(alignof(Point) == 16, "aligned points");
 
 ### Read a packed record
 
-Use [`__attribute__((packed))`](https://gcc.gnu.org/onlinedocs/gcc/Common-Attributes.html) on a struct or union definition or an individual field. A packed record keeps the internal layout of a nested struct. A field can still request a larger alignment with `aligned(n)`. MetalC rejects layouts that would underalign atomic members.
+Use [`__attribute__((packed))`](https://gcc.gnu.org/onlinedocs/gcc/Common-Attributes.html) on a struct or union definition or an individual field. A packed record keeps the internal layout of a nested struct. A field can still request a larger alignment with `aligned(n)`. CMetal rejects layouts that would underalign atomic members.
 
 ```c
 #include <stddef.h>
@@ -549,7 +549,7 @@ _Static_assert(offsetof(struct Reading, count) == 1, "count offset");
 
 Use [`#pragma pack(push, 2)`](https://gcc.gnu.org/onlinedocs/gcc/Structure-Layout-Pragmas.html) before a group of definitions to cap member alignment at two bytes. Restore the previous setting with `#pragma pack(pop)`. The supported limits are 1, 2, 4, 8 and 16. An empty `pack()` or `pack(0)` restores natural alignment without popping the stack. Up to 64 saved settings can cross include boundaries. Macro-generated `_Pragma` forms work too.
 
-Access unaligned members through the record. A pointer taken to a packed field may lack the alignment its type requires. When a source has a static pointer relocation at an unaligned offset, MetalC automatically links with `-Wl,-no_fixup_chains`. Pass that option explicitly to MetalC or Clang for a separate link of prebuilt objects or archives containing these relocations.
+Access unaligned members through the record. A pointer taken to a packed field may lack the alignment its type requires. When a source has a static pointer relocation at an unaligned offset, CMetal automatically links with `-Wl,-no_fixup_chains`. Pass that option explicitly to CMetal or Clang for a separate link of prebuilt objects or archives containing these relocations.
 
 ## Give types a name
 

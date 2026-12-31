@@ -50,7 +50,7 @@ class BuildFiles {
     fs::path scratch;
 
     static fs::path makeDir(const fs::path &parent) {
-        std::string pattern = (parent / ".metalc.XXXXXX").string();
+        std::string pattern = (parent / ".cmetal.XXXXXX").string();
         if (!mkdtemp(pattern.data()))
             throw std::runtime_error("cannot create temporary directory in " + parent.string());
         return pattern;

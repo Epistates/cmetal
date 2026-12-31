@@ -133,19 +133,19 @@ def main():
     src = Path(os.getenv("SQLITE_SRC", ROOT / "build/upstream/sqlite-amalgamation-3470200")).resolve()
     if not all((src / name).is_file() for name in ("sqlite3.c", "sqlite3.h", "shell.c")):
         parser.error(f"missing SQLite amalgamation at {src}. Run make fetch-sqlite or set SQLITE_SRC.")
-    cc = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
+    cc = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
     mode = "--verify" if args.verify else "--cpu"
     print(f"Testing {src} with {cc.name} {mode}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="metalc-sqlite-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cmetal-sqlite-") as tmp:
         root = Path(tmp)
         expected = build(root / "clang", [*CLANG, "-std=c99", "-O2"], src)
-        actual = build(root / "metalc", [cc, mode, "--repeat", "2"], src)
+        actual = build(root / "cmetal", [cc, mode, "--repeat", "2"], src)
         if not expected or actual != expected:
             raise SystemExit(f"library exports differ: {sorted(set(actual) ^ set(expected))}")
         print(f"ok   SQLite amalgamation and shell, {len(actual)} exported definitions", flush=True)
         binaries = []
-        for shell in ("clang", "metalc"):
-            for lib in ("clang", "metalc"):
+        for shell in ("clang", "cmetal"):
+            for lib in ("clang", "cmetal"):
                 binary = root / f"{shell}-{lib}"
                 subprocess.run([*CLANG, root / shell / "shell.o", root / lib / "sqlite3.o", "-o", binary],
                                check=True, timeout=60)

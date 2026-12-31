@@ -9,7 +9,7 @@
     NSString *tests = [@(__FILE__) stringByDeletingLastPathComponent];
     NSString *products = [NSBundle bundleForClass:self.class].bundlePath.stringByDeletingLastPathComponent;
     NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
-    env[@"METALC"] = [products stringByAppendingPathComponent:@"metalc"];
+    env[@"CMETAL"] = [products stringByAppendingPathComponent:@"cmetal"];
     NSTask *task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/python3"];
     task.arguments = [@[[tests stringByAppendingPathComponent:name]] arrayByAddingObjectsFromArray:arguments];
@@ -23,6 +23,10 @@
     XCTAssertEqual(task.terminationStatus, 0, @"%@ failed", name);
 }
 
+- (void)testQuickStart {
+    [self runScript:@"quick_start.py" arguments:@[]];
+}
+
 - (void)testSDK {
     // Build the public library and its standalone C and Swift clients. The
     // archive setting comes from the active scheme, just like the CLI tests.
@@ -30,7 +34,7 @@
     NSTask *task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/make"];
     task.currentDirectoryURL = [NSURL fileURLWithPath:tests.stringByDeletingLastPathComponent isDirectory:YES];
-    task.arguments = @[@"test-sdk", @"sdk-stats", @"METALC_MODE=--verify"];
+    task.arguments = @[@"test-sdk", @"sdk-stats", @"CMETAL_MODE=--verify"];
     NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
     // The Swift checks use a separate XCTest process and test bundle.
     [env removeObjectsForKeys:@[@"XCTestConfigurationFilePath", @"XCTestBundlePath", @"XCTestSessionIdentifier"]];

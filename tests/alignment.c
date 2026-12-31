@@ -1,4 +1,4 @@
-// Mix Clang and MetalC in both directions. A fixed integer pair spills at
+// Mix Clang and CMetal in both directions. A fixed integer pair spills at
 // a 16-byte boundary. A floating-point pair spills by component alignment.
 #include <stdalign.h>
 #include <stddef.h>

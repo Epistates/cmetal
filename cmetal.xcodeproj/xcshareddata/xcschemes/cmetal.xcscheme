@@ -16,10 +16,10 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "F95DB93AFCFED2775617B1EE"
-               BuildableName = "metalc"
-               BlueprintName = "metalc"
-               ReferencedContainer = "container:metalc.xcodeproj">
+               BlueprintIdentifier = "74C375B23B7575BA3B5B2C2C"
+               BuildableName = "cmetal"
+               BlueprintName = "cmetal"
+               ReferencedContainer = "container:cmetal.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -28,15 +28,15 @@
       buildConfiguration = "Debug"
       selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
       selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
-      shouldUseLaunchSchemeArgsEnv = "NO"
+      shouldUseLaunchSchemeArgsEnv = "YES"
       onlyGenerateCoverageForSpecifiedTargets = "NO">
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "F95DB93AFCFED2775617B1EE"
-            BuildableName = "metalc"
-            BlueprintName = "metalc"
-            ReferencedContainer = "container:metalc.xcodeproj">
+            BlueprintIdentifier = "74C375B23B7575BA3B5B2C2C"
+            BuildableName = "cmetal"
+            BlueprintName = "cmetal"
+            ReferencedContainer = "container:cmetal.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
       <Testables>
@@ -45,22 +45,15 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "F7209AC495369C2D06C76887"
+               BlueprintIdentifier = "4D88899246F127FE91441861"
                BuildableName = "MetalTests.xctest"
                BlueprintName = "MetalTests"
-               ReferencedContainer = "container:metalc.xcodeproj">
+               ReferencedContainer = "container:cmetal.xcodeproj">
             </BuildableReference>
          </TestableReference>
       </Testables>
       <CommandLineArguments>
       </CommandLineArguments>
-      <EnvironmentVariables>
-         <EnvironmentVariable
-            key = "METALC_BINARY_ARCHIVE"
-            value = "$(SRCROOT)/build/device.metallib"
-            isEnabled = "YES">
-         </EnvironmentVariable>
-      </EnvironmentVariables>
    </TestAction>
    <LaunchAction
       buildConfiguration = "Debug"
@@ -76,10 +69,10 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "F95DB93AFCFED2775617B1EE"
-            BuildableName = "metalc"
-            BlueprintName = "metalc"
-            ReferencedContainer = "container:metalc.xcodeproj">
+            BlueprintIdentifier = "74C375B23B7575BA3B5B2C2C"
+            BuildableName = "cmetal"
+            BlueprintName = "cmetal"
+            ReferencedContainer = "container:cmetal.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
       <CommandLineArguments>
@@ -88,7 +81,7 @@
             isEnabled = "YES">
          </CommandLineArgument>
          <CommandLineArgument
-            argument = "--stats"
+            argument = "--profile"
             isEnabled = "YES">
          </CommandLineArgument>
          <CommandLineArgument
@@ -104,13 +97,6 @@
             isEnabled = "YES">
          </CommandLineArgument>
       </CommandLineArguments>
-      <EnvironmentVariables>
-         <EnvironmentVariable
-            key = "METALC_BINARY_ARCHIVE"
-            value = "$(SRCROOT)/build/device.metallib"
-            isEnabled = "YES">
-         </EnvironmentVariable>
-      </EnvironmentVariables>
    </LaunchAction>
    <ProfileAction
       buildConfiguration = "Release"
@@ -122,10 +108,10 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "F95DB93AFCFED2775617B1EE"
-            BuildableName = "metalc"
-            BlueprintName = "metalc"
-            ReferencedContainer = "container:metalc.xcodeproj">
+            BlueprintIdentifier = "74C375B23B7575BA3B5B2C2C"
+            BuildableName = "cmetal"
+            BlueprintName = "cmetal"
+            ReferencedContainer = "container:cmetal.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

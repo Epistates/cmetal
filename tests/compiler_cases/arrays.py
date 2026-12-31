@@ -752,4 +752,4 @@ int main(void) {
         for b in (callee, "union_callee.o"):
             run(*CLANG, "-O2", a, b, "-o", "union_abi")
             run("./union_abi")
-    print("ok   Clang/MetalC unions, homogeneous rows, indirect returns and large fixed and dynamic frames")
+    print("ok   Clang/CMetal unions, homogeneous rows, indirect returns and large fixed and dynamic frames")

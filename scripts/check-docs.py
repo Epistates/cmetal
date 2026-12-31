@@ -77,7 +77,7 @@ def main():
     if errors:
         raise SystemExit("\n".join(errors))
     print(f"ok   {len(docs)} documents, {len(links)} local links, "
-          f"{commands} make commands, MetalC {version} and license notices")
+          f"{commands} make commands, CMetal {version} and license notices")
 
 
 if __name__ == "__main__":

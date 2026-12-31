@@ -8,7 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 MODE = sys.argv[1] if len(sys.argv) > 1 else "--cpu"
-CC = [Path(os.getenv("METALC", ROOT / "build/metalc")).resolve(), MODE]
+CC = [Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve(), MODE]
 CLANG = ["xcrun", "clang", "-arch", "arm64", "-std=c99", "-O0", "-w"]
 INTEGER_TYPES = ("_Bool", "char", "signed char", "unsigned char", "short", "unsigned short", "int",
                  "unsigned", "long", "unsigned long", "long long", "unsigned long long")

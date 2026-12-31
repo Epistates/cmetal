@@ -1,7 +1,7 @@
 // A small client for separating driver costs from work inside the compiler.
 // Run from the repository root with make sdk-stats or make profile-sdk.
 import Foundation
-import MetalC
+import CMetal
 
 struct Failure: LocalizedError {
     let errorDescription: String?
@@ -10,7 +10,7 @@ struct Failure: LocalizedError {
 
 func run() throws {
     let args = CommandLine.arguments
-    let usage = "usage: metalc-profile (--cpu | --verify | --metal) (--stats | --profile) file.c repeats"
+    let usage = "usage: cmetal-profile (--cpu | --verify | --metal) (--stats | --profile) file.c repeats"
     guard args.count == 5, ["--stats", "--profile"].contains(args[2]),
           let repeats = Int(args[4]), (1...1000).contains(repeats) else { throw Failure(usage) }
     let mode: Compiler.Mode
@@ -43,7 +43,7 @@ func run() throws {
     // The CLI includes process startup and file I/O. The in-memory sample
     // starts after reading the source, and includes the Swift result copy.
     let cli = Process()
-    cli.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["METALC"] ?? "build/metalc")
+    cli.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CMETAL"] ?? "build/cmetal")
     let options = mode == .metal ? [] : [args[1]]
     cli.arguments = options + ["-O2", "-c", filename, "-o", output.path]
     let done = DispatchSemaphore(value: 0)
@@ -60,7 +60,7 @@ func run() throws {
     guard first.object == expected, (mode == .cpu) == (first.pipelineCount == 0) else {
         throw Failure("Unexpected execution mode or in-memory object differs from CLI")
     }
-    print("MetalC \(Compiler.version) \(args[1]) | \(filename) | \(source.count) source bytes | \(expected.count) object bytes")
+    print("CMetal \(Compiler.version) \(args[1]) | \(filename) | \(source.count) source bytes | \(expected.count) object bytes")
     if timing {
         print("CLI process and files\(duration(cliTime))")
         print("SDK session creation\(duration(setup))")

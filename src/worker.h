@@ -40,12 +40,12 @@ inline void workerRequest(const std::string &line, Session &session, RunCommand 
         }
         if (![args isKindOfClass:NSArray.class])
             throw std::runtime_error("expected a JSON argument array or an object with args");
-        std::vector<const char *> argv = {"metalc"};
+        std::vector<const char *> argv = {"cmetal"};
         for (id value in (NSArray *)args) argv.push_back(workerString(value));
         status = run(int(argv.size()), argv.data(), &session, out.file(), err.file());
     } catch (const std::exception &e) {
         session.compiler.endEncoding();
-        std::fprintf(err.file(), "metalc: error: %s\n", e.what());
+        std::fprintf(err.file(), "cmetal: error: %s\n", e.what());
     }
     if (changed && fchdir(original)) throw std::runtime_error("cannot restore worker directory");
     reply[@"status"] = @(status);

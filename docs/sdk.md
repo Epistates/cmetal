@@ -1,6 +1,6 @@
-# Embed MetalC in C or Swift
+# Embed CMetal in C or Swift
 
-[MetalC](../README.md) · [All guides](../README.md#documentation)
+[CMetal](../README.md) · [All guides](../README.md#documentation)
 
 Use the SDK to keep one compiler alive inside a macOS app, build tool or editor. The session owns the Metal device, queue, pipelines and reusable compiler buffers. A request takes either a source buffer or a list of file-based compiler arguments. Each result owns its output. The CLI, C API and Swift module use the [same compilation and linking code](../src/commands.h).
 
@@ -15,21 +15,21 @@ make test-sdk
 
 | Output | Purpose |
 | --- | --- |
-| [include/metalc.h](../include/metalc.h) | Public C ABI, version 1 |
-| `build/libmetalc.dylib` | Dynamic library with install name `@rpath/libmetalc.dylib` |
-| `build/libmetalc.a` | Static library for direct linking |
-| `build/CMetalC.xcframework` | Static library and C module used by the [Swift package](../Package.swift) |
-| [MetalC](../sdk/MetalC/Compiler.swift) | Swift types, validation, owned results and errors |
+| [include/cmetal.h](../include/cmetal.h) | Public C ABI, version 1 |
+| `build/libcmetal.dylib` | Dynamic library with install name `@rpath/libcmetal.dylib` |
+| `build/libcmetal.a` | Static library for direct linking |
+| `build/CMetalCore.xcframework` | Static library and C module used by the [Swift package](../Package.swift) |
+| [CMetal](../sdk/CMetal/Compiler.swift) | Swift types, validation, owned results and errors |
 
 Run `make sdk` before opening the Swift package, and again after changing the native sources or shaders. The local binary target is generated from this checkout. A fresh remote SwiftPM checkout by itself has no binary target. Use a **local package dependency** pointing at the prepared directory. The SDK build uses local Xcode tools without Python, network access or third-party packages. The Make targets compile the Swift clients against the generated XCFramework with `swiftc` and run the test bundle with `xcrun xctest`. They work independently of SwiftPM. To exercise package resolution after `make sdk`, use `swift test` or the local dependency described below.
 
 ## Swift
 
-In Xcode, add the prepared MetalC directory as a local package and select the `MetalC` product. For a Swift package alongside a directory named `metalc`, add `.package(path: "../metalc")` to the package dependencies and `.product(name: "MetalC", package: "metalc")` to the target dependencies. Set the consuming package's macOS platform to at least `.v13`.
+In Xcode, add the prepared CMetal directory as a local package and select the `CMetal` product. For a Swift package alongside a directory named `cmetal`, add `.package(path: "../cmetal")` to the package dependencies and `.product(name: "CMetal", package: "cmetal")` to the target dependencies. Set the consuming package's macOS platform to at least `.v13`.
 
 ```swift
 import Foundation
-import MetalC
+import CMetal
 
 let compiler = try Compiler(mode: .cpu)
 let output = try compiler.compile(
@@ -45,7 +45,7 @@ The default is `.metal`. Choose `.verify` to run the Metal and CPU implementatio
 
 `compile` accepts a UTF-8 `String` or raw `Data`. The filename supplies the spelling for diagnostics, debug information and `__FILE__`, and the starting directory for quoted includes. The root buffer shadows an on-disk file with the same normalized path, even for self-includes. Other headers and embedded resources come from the normal file search. The [language limits](language.md#language-boundary) still apply. A single source is limited to 16 MiB.
 
-For file-based operations, pass the same trusted argument array you would use after `metalc`. This example reads the [primes example](../examples/primes) from the checkout.
+For file-based operations, pass the same trusted argument array you would use after `cmetal`. This example reads the [primes example](../examples/primes) from the checkout.
 
 ```swift
 let expanded = try compiler.run(["-E", "examples/primes/main.c"])
@@ -68,22 +68,22 @@ The [complete C client](../examples/sdk/compile.c) compiles an in-memory program
 
 ```sh
 make sdk
-xcrun clang -Iinclude examples/sdk/compile.c -Lbuild -lmetalc \
+xcrun clang -Iinclude examples/sdk/compile.c -Lbuild -lcmetal \
   -Wl,-rpath,@loader_path -o build/embed
 ./build/embed --cpu > build/hello.o
 xcrun clang build/hello.o -o build/hello
 ./build/hello
 ```
 
-The program prints `Hello from MetalC`. The example keeps the dynamic library beside the client. When embedding in a macOS app, include and sign the library in your app's frameworks directory and configure its run path, or link the static archive with `-lc++ -framework Metal -framework Foundation`. The static and dynamic SDKs both embed the compiler's shaders separately from any Metal library the host uses.
+The program prints `Hello from CMetal`. The example keeps the dynamic library beside the client. When embedding in a macOS app, include and sign the library in your app's frameworks directory and configure its run path, or link the static archive with `-lc++ -framework Metal -framework Foundation`. The static and dynamic SDKs both embed the compiler's shaders separately from any Metal library the host uses.
 
-Use [metalc.h](../include/metalc.h) as the ABI reference.
+Use [cmetal.h](../include/cmetal.h) as the ABI reference.
 
-1. Compare `metalc_abi_version()` with `METALC_ABI_VERSION`. The compiler's release string from `metalc_version()` is independent of ABI compatibility.
-2. Call `metalc_session_create` once per compiler. If it returns `NULL`, inspect and destroy the optional error result.
-3. Use `metalc_compile` with source bytes and compilation flags, such as `-O2`, `-DNAME=1` and `-Iheaders`. Use `metalc_run` for preprocessing to stdout, multiple inputs, dependency files, archives, file outputs and linking. Pass the argument count without a program name. A zero count accepts a null argument vector.
-4. Check `metalc_result_status`. Zero means success. A null result indicates allocation failure. Only a successful `metalc_compile` returns object bytes. The output and diagnostic views are length-delimited. Copy them before destroying the result if they need to live longer.
-5. Destroy every owned result, including errors, with `metalc_result_destroy`. Call `metalc_session_destroy` after the last request has finished.
+1. Compare `cmetal_abi_version()` with `CMETAL_ABI_VERSION`. The compiler's release string from `cmetal_version()` is independent of ABI compatibility.
+2. Call `cmetal_session_create` once per compiler. If it returns `NULL`, inspect and destroy the optional error result.
+3. Use `cmetal_compile` with source bytes and compilation flags, such as `-O2`, `-DNAME=1` and `-Iheaders`. Use `cmetal_run` for preprocessing to stdout, multiple inputs, dependency files, archives, file outputs and linking. Pass the argument count without a program name. A zero count accepts a null argument vector.
+4. Check `cmetal_result_status`. Zero means success. A null result indicates allocation failure. Only a successful `cmetal_compile` returns object bytes. The output and diagnostic views are length-delimited. Copy them before destroying the result if they need to live longer.
+5. Destroy every owned result, including errors, with `cmetal_result_destroy`. Call `cmetal_session_destroy` after the last request has finished.
 
 ## Sessions and files
 
@@ -93,12 +93,12 @@ Treat source, flags and filenames as trusted. Includes and C23 resources may rea
 
 ## Metal verification and profiling
 
-[Prepare the archive](guide.md#precompile-metal-pipelines) on the target Mac. With no explicit SDK override, a session reads `METALC_BINARY_ARCHIVE` once at creation.
+[Prepare the archive](guide.md#precompile-metal-pipelines) on the target Mac. With no explicit SDK override, a session reads `CMETAL_BINARY_ARCHIVE` once at creation.
 
 ```sh
 make metal-archive
-METALC_BINARY_ARCHIVE="$PWD/build/device.metallib" make test-sdk-metal
-METALC_BINARY_ARCHIVE="$PWD/build/device.metallib" make sdk-stats METALC_MODE=--verify
+CMETAL_BINARY_ARCHIVE="$PWD/build/device.metallib" make test-sdk-metal
+CMETAL_BINARY_ARCHIVE="$PWD/build/device.metallib" make sdk-stats CMETAL_MODE=--verify
 ```
 
 | Swift archive argument | C archive argument | Effect |
@@ -114,7 +114,7 @@ Use the [Swift profiling client](../examples/sdk/profile/main.swift) to compare 
 ```sh
 make sdk-stats
 make profile-sdk SDK_REPEATS=10 SDK_INPUT=examples/fibonacci.c
-make profile-sdk METALC_MODE=--metal
+make profile-sdk CMETAL_MODE=--metal
 ```
 
 Profiling defaults to the CPU. `--metal` here selects the SDK's Metal mode and runs the CLI with its default mode. `--verify` includes reference work. The CLI sample includes launch and file I/O. Session creation is separate. The first in-memory call can create pipelines. The median covers only subsequent in-memory requests, including the Swift result copy. The resident file request includes file I/O. The final compiler report describes the last in-memory request. Use a quiet machine for comparisons.

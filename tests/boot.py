@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BOOT = ROOT / "examples/boot"
 GUEST = [BOOT / "kernel.c", BOOT / "scan.c"]
 PAGE = 16384
-CC = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
+CC = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
 CLANG = ["xcrun", "clang", "-arch", "arm64", "-Wall", "-Wextra", "-Werror", "-O2"]
 
 
@@ -321,7 +321,7 @@ def main():
     ap.add_argument("--zlib", type=Path, default=ROOT / "build/upstream/zlib-1.3.1")
     args = ap.parse_args()
     cc = [CC, "--verify" if args.verify else "--cpu"]
-    with tempfile.TemporaryDirectory(prefix="metalc-boot-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cmetal-boot-") as tmp:
         folder = Path(tmp)
         hosts = runners(cc, folder)
         image = multicore(cc, hosts, folder)

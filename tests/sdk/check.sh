@@ -5,7 +5,7 @@ set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mode=$1
 client=$2
-dir=$(mktemp -d "${TMPDIR:-/tmp}/metalc-sdk.XXXXXX")
+dir=$(mktemp -d "${TMPDIR:-/tmp}/cmetal-sdk.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -13,11 +13,11 @@ cd "$dir"
 if [ "$client" = "$root/build/sdk-c" ]; then
     # Compare the dynamic symbol table to the declarations in the public
     # header. The library must not leak implementation types or internals.
-    sed -nE 's/^METALC_API .*(metalc_[a-z_]+)\(.*/_\1/p' "$root/include/metalc.h" | LC_ALL=C sort > expected
-    xcrun nm -gUj "$root/build/libmetalc.dylib" | LC_ALL=C sort > actual
+    sed -nE 's/^CMETAL_API .*(cmetal_[a-z_]+)\(.*/_\1/p' "$root/include/cmetal.h" | LC_ALL=C sort > expected
+    xcrun nm -gUj "$root/build/libcmetal.dylib" | LC_ALL=C sort > actual
     test -s expected
     diff -u expected actual
-    xcrun otool -L "$client" | grep -q '@rpath/libmetalc.dylib'
+    xcrun otool -L "$client" | grep -q '@rpath/libcmetal.dylib'
     echo "ok   public C exports and dynamic client linkage"
 fi
 mkdir "source files"
@@ -26,7 +26,7 @@ cat > "source files/input.c" <<'EOF'
 #include "local.h"
 int answer(void) { return RESULT; }
 EOF
-"$root/build/metalc" --cpu -O2 -g -DVALUE=42 -c "source files/input.c" -o cli.o
+"$root/build/cmetal" --cpu -O2 -g -DVALUE=42 -c "source files/input.c" -o cli.o
 "$client" "$mode"
 ./linked-by-driver
 cmp cli.o file.o

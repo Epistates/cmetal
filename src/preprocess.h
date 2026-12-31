@@ -357,7 +357,7 @@ struct Processor {
     X("__ATOMIC_ACQUIRE", SmallNumber + 2) X("__ATOMIC_RELEASE", SmallNumber + 3) \
     X("__ATOMIC_ACQ_REL", SmallNumber + 4) X("__ATOMIC_SEQ_CST", SmallNumber + 5) \
     X("__CHAR_UNSIGNED__", job->plainChar == UnsignedPlainChar ? TargetOne : 0u) \
-    X("__STDC__", TargetOne) X("__METALC__", TargetOne) X("__APPLE__", job->standalone ? 0u : TargetOne) \
+    X("__STDC__", TargetOne) X("__CMETAL__", TargetOne) X("__APPLE__", job->standalone ? 0u : TargetOne) \
     X("__ELF__", job->standalone ? TargetOne : 0u) X("__MACH__", job->standalone ? 0u : TargetOne) \
     X("__LP64__", TargetOne) X("__arm64__", TargetOne) \
     X("__aarch64__", TargetOne) X("__AARCH64EL__", TargetOne) X("__LITTLE_ENDIAN__", TargetOne) \

@@ -411,7 +411,7 @@ unsigned long pressure(unsigned n) {
 }
 """)
     # Independent ABI harness. Keep unique values live in every callee-saved
-    # integer register while the MetalC code calls through Clang and uses a VLA.
+    # integer register while the CMetal code calls through Clang and uses a VLA.
     pairs = [(r, 16 + 8 * (r - 19)) for r in range(19, 29, 2)]
     assembly = [".text", ".globl _check_saved", ".p2align 2", "_check_saved:",
                 "stp x29, x30, [sp, #-96]!", "mov x29, sp"]

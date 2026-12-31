@@ -735,7 +735,7 @@ public:
         if (!library) throw failure("load Metal library", error);
         // Explicit archives are strict. A stale or incompatible file should
         // fail at the first miss instead of silently compiling the pipeline.
-        const char *path = archivePath ? archivePath : std::getenv("METALC_BINARY_ARCHIVE");
+        const char *path = archivePath ? archivePath : std::getenv("CMETAL_BINARY_ARCHIVE");
         if (path && *path) {
             NSString *file = [[NSFileManager defaultManager]
                 stringWithFileSystemRepresentation:path length:std::strlen(path)];

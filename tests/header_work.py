@@ -56,13 +56,13 @@ def main():
     mode.add_argument("--verify", action="store_true")
     mode.add_argument("--cpu", action="store_true")
     args = parser.parse_args()
-    cc = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
+    cc = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
     print("library files     separate   shared    guarded    copies  skips    rounds (all three)")
     totals = []
     for name, flags, files in libraries():
         if not files or not all(p.is_file() for p in files):
             parser.error(f"missing {name} sources, see the README for fetch targets")
-        with tempfile.TemporaryDirectory(prefix="metalc-headers-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="cmetal-headers-") as tmp:
             def build(label, *options, mode="--cpu"):
                 return measure(Path(tmp) / label, cc, mode, flags, files, *options)
 

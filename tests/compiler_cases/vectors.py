@@ -244,9 +244,9 @@ int main(void) {
         "void f(uint8_t *p){vst3_u8(p,vld3q_u8(p));}",
         "void f(const uint8_t *p){vst3_u8(p,vld3_u8(p));}",
         "void f(uint8_t *p){vld4q_s32(p);}",
-        "void f(uint8_t *p){__metalc_neon(uint8x16_t,599,p);}",
-        "void f(uint8_t *p){__metalc_neon(uint8x8x3_t,512,p);}",
-        "void f(uint8_t *p){__metalc_neon(uint8x8x3_t,597,p);}",
+        "void f(uint8_t *p){__cmetal_neon(uint8x16_t,599,p);}",
+        "void f(uint8_t *p){__cmetal_neon(uint8x8x3_t,512,p);}",
+        "void f(uint8_t *p){__cmetal_neon(uint8x8x3_t,597,p);}",
     ]
     for bad in invalid:
         run(*CC, "-c", source("vector-invalid.c", '#include <arm_neon.h>\n' + bad), fails=True)
@@ -544,15 +544,15 @@ typedef short D __attribute__((neon_vector_type(4)));
         "void f(const V a){a[1]=0;}",
         "void f(V a){(a+a)[0]=0;}",
         "short *f(V *a){return &(*a)[2];}",
-        "V f(V a){return __metalc_neon(V,999,a);}",
-        "V f(V a){return __metalc_neon(V,43,a);}",
-        "V f(V a){return __metalc_neon(V,43,a,a,a);}",
-        "V f(V a){return __metalc_neon(V,512,a);}",
-        "V f(V a){return __metalc_neon(V,514,a);}",
-        "V f(V a){return __metalc_neon(V,43,a,1);}",
-        "void f(V a, const short *p){__metalc_neon(V,513,p,a);}",
-        "void f(V a){__metalc_neon(int,43,a,a);}",
-        "V f(V a){return __metalc_neon(V,43.0,a,a);}",
+        "V f(V a){return __cmetal_neon(V,999,a);}",
+        "V f(V a){return __cmetal_neon(V,43,a);}",
+        "V f(V a){return __cmetal_neon(V,43,a,a,a);}",
+        "V f(V a){return __cmetal_neon(V,512,a);}",
+        "V f(V a){return __cmetal_neon(V,514,a);}",
+        "V f(V a){return __cmetal_neon(V,43,a,1);}",
+        "void f(V a, const short *p){__cmetal_neon(V,513,p,a);}",
+        "void f(V a){__cmetal_neon(int,43,a,a);}",
+        "V f(V a){return __cmetal_neon(V,43.0,a,a);}",
     )
     for i, case in enumerate(invalid):
         src = source("bad-vector.c", prefix + "int active;\n" + case + "\n")

@@ -55,11 +55,11 @@ typedef double double_t;
 #define M_SQRT2 0x1.6a09e667f3bcdp+0
 #define M_SQRT1_2 0x1.6a09e667f3bcdp-1
 #endif
-#define HUGE_VAL __metalc_inf
-#define HUGE_VALF __metalc_inff
-#define HUGE_VALL __metalc_infl
+#define HUGE_VAL __cmetal_inf
+#define HUGE_VALF __cmetal_inff
+#define HUGE_VALL __cmetal_infl
 #define INFINITY HUGE_VALF
-#define NAN __metalc_nanf
+#define NAN __cmetal_nanf
 #define FP_NAN 1
 #define FP_INFINITE 2
 #define FP_ZERO 3
@@ -67,12 +67,12 @@ typedef double double_t;
 #define FP_SUBNORMAL 5
 #define FP_ILOGB0 (-2147483647 - 1)
 #define FP_ILOGBNAN FP_ILOGB0
-#define fpclassify(x) __metalc_fpclassify(x)
+#define fpclassify(x) __cmetal_fpclassify(x)
 #define isnan(x) (fpclassify(x) == FP_NAN)
 #define isinf(x) (fpclassify(x) == FP_INFINITE)
 #define isfinite(x) (fpclassify(x) > FP_INFINITE)
 #define isnormal(x) (fpclassify(x) == FP_NORMAL)
-#define signbit(x) __metalc_signbit(x)
+#define signbit(x) __cmetal_signbit(x)
 )c"
 // Generate all three C prototypes. These are ordinary external calls to
 // libSystem and require no host-side symbol resolution during compilation.

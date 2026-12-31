@@ -259,10 +259,10 @@ def main():
     if len(sys.argv) > 3 or MODE not in ("--cpu", "--verify") or (len(sys.argv) > 2 and sys.argv[2] not in groups):
         raise SystemExit(f"usage: test.py [--cpu | --verify] [{' | '.join(groups)}]")
     selected = [sys.argv[2]] if len(sys.argv) > 2 else groups
-    with tempfile.TemporaryDirectory(prefix="metalc-tests-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cmetal-tests-") as tmp:
         # Resolve relative compiler paths before changing directory. Keep
         # scratch files here too, in case a compiler is interrupted mid-write.
-        os.environ["METALC"] = str(CC[0])
+        os.environ["CMETAL"] = str(CC[0])
         scratch = Path(tmp).resolve() / ".scratch"
         scratch.mkdir()
         os.environ["TMPDIR"] = str(scratch)
@@ -275,5 +275,5 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\nMetalC tests interrupted.", file=sys.stderr)
+        print("\nCMetal tests interrupted.", file=sys.stderr)
         raise SystemExit(130)

@@ -17,7 +17,7 @@ STAGE = ROOT / "build/ffmpeg-full"
 DRIVER = ROOT / "tests/ffmpeg_roundtrip.c"
 LIBRARIES = ("libavdevice", "libavfilter", "libavformat", "libavcodec",
              "libswscale", "libswresample", "libavutil")
-# Keep Clang on the same portable paths as MetalC. Both use separate
+# Keep Clang on the same portable paths as CMetal. Both use separate
 # multiplications and additions for exact floating-point comparisons.
 CONFIGURE = (
     "--disable-asm --disable-inline-asm --disable-x86asm --disable-doc "
@@ -235,7 +235,7 @@ def programs(root, output, libs, cc, mode):
             exe = output / f"caller{obj}-libs{selected}"
             run([*linker, drivers[obj], *(pair[selected] for pair in libs.values()), *FRAMEWORKS, "-o", exe], root)
             yield exe
-    # Force all members of each MetalC archive into a program linked
+    # Force all members of each CMetal archive into a program linked
     # against the six other Clang archives. Loading all seven forcibly at
     # once duplicates half2float.o in libswscale and libavcodec upstream.
     for lib, (_, target) in libs.items():
@@ -293,7 +293,7 @@ def validate(root, output, plan, parts, cc, mode):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-O", choices=("1", "2"), dest="level",
-                        help="MetalC optimization level, also saved by --prepare for Xcode groups")
+                        help="CMetal optimization level, also saved by --prepare for Xcode groups")
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--verify", action="store_true")
     mode_group.add_argument("--cpu", action="store_true")
@@ -303,7 +303,7 @@ def main():
     staged.add_argument("--combine", action="store_true", help="link and check completed groups")
     args = parser.parse_args()
     src = Path(os.getenv("FFMPEG_SRC", ROOT / "build/upstream/ffmpeg-7.1")).resolve()
-    cc = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
+    cc = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
     mode = "--verify" if args.verify else "--cpu"
     level = args.level or "1"
     if args.group or args.combine:
@@ -324,14 +324,14 @@ def main():
             compile_group(root, output, plan, args.group, parts[args.group], cc, mode, level)
         else:
             validate(root, output, plan, parts, cc, mode)
-            print(f"MetalC command-line tools in {output}")
+            print(f"CMetal command-line tools in {output}")
         return
     if not (src / "configure").is_file():
         parser.error(f"FFmpeg 7.1 missing at {src}. Run make fetch-ffmpeg or set FFMPEG_SRC.")
     if args.prepare:
         prepare_stage(src, level)
         return
-    with tempfile.TemporaryDirectory(prefix="metalc-ffmpeg-full-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cmetal-ffmpeg-full-") as tmp:
         root = Path(tmp)
         plan = prepare(src, root)
         parts = partition(plan)

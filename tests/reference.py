@@ -54,10 +54,10 @@ def main():
     source = reference(args.kernel)
     if not source.is_file():
         parser.error(f"missing {source}. Set GPUCC to the root of a gpucc checkout.")
-    cc = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
+    cc = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
     mode = "--verify" if args.verify else "--cpu"
     print(f"Testing {source} with {cc.name} {mode}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="metalc-gpucc-") as folder:
+    with tempfile.TemporaryDirectory(prefix="cmetal-gpucc-") as folder:
         if args.kernel:
             kernel_features(cc, mode, source, Path(folder))
             return

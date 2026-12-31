@@ -1,4 +1,4 @@
-// Build with both Apple Clang and MetalC. Keep the signal handler limited
+// Build with both Apple Clang and CMetal. Keep the signal handler limited
 // to its arguments and the one sig_atomic_t result.
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>

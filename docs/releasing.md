@@ -1,10 +1,23 @@
-# Preparing a MetalC source release
+# Preparing a CMetal source release
 
-[MetalC](../README.md) · [All guides](../README.md#documentation)
+[CMetal](../README.md) · [All guides](../README.md#documentation)
 
-This checkout identifies itself as **0.2.0-dev**. The previous source release candidate was **0.1.0-rc.1**. It targets Apple silicon Macs. The Makefile sets macOS 13 as the deployment target and Metal 3.0 as the shader language. That candidate was exercised on an M4 Max with macOS 27.3.1, Xcode 27.2 and Apple Clang 21.0.0. Other hardware, the oldest deployment target and other Xcode releases need separate validation.
+**0.2.0-rc.1** targets Apple silicon Macs. The Makefile sets macOS 13 as the deployment target and Metal 3.0 as the shader language. The validation machine is an M4 Max running macOS 27.3.1, Xcode 27.2 and Apple Clang 21.0.0. Other hardware, the oldest deployment target and other Xcode releases need separate validation.
 
 A release contains source, tests, examples, documentation, both licenses, the Xcode project and a per-file SHA-256 manifest. Compilation takes place on the recipient’s Mac. Device archives, downloaded test corpora, machine-specific build products and signing identities stay outside the package.
+
+## Verify the published source
+
+Download the two named assets `cmetal-0.2.0-rc.1.tar.gz` and `cmetal-0.2.0-rc.1.tar.gz.sha256` from the [GitHub prerelease](https://github.com/epistates/cmetal/releases/tag/v0.2.0-rc.1). GitHub also creates automatic source snapshots with different archive contents. The supplied checksum applies only to the named asset. Run these commands in a fresh directory with the two downloads.
+
+```sh
+shasum -a 256 -c cmetal-0.2.0-rc.1.tar.gz.sha256
+tar -xzf cmetal-0.2.0-rc.1.tar.gz
+cd cmetal-0.2.0-rc.1
+shasum -a 256 -c MANIFEST.sha256
+make check-docs
+make demo
+```
 
 ## Check a candidate
 
@@ -18,8 +31,8 @@ swift --version
 python3 --version
 make metal-info
 make
-./build/metalc --version
-./build/metalc --help
+./build/cmetal --version
+./build/cmetal --help
 make check-docs
 make test test-numeric test-sanitize
 make test-sdk sdk-stats
@@ -30,10 +43,10 @@ The CPU tests exercise native programs and Clang interoperability. Check [archiv
 
 ```sh
 make test-metal-archive
-METALC_BINARY_ARCHIVE="$PWD/build/device.metallib" make test-sdk-metal test-metal-host-metal test-boot-metal bench-stats
+CMETAL_BINARY_ARCHIVE="$PWD/build/device.metallib" make test-sdk-metal test-metal-host-metal test-boot-metal bench-stats
 ```
 
-The archive requires the [matching GPU and OS](guide.md#precompile-metal-pipelines). The **metalc-archive → My Mac** scheme runs the same checks in Xcode. Confirm that this scheme is still selected after regenerating the project. If the first test times out, follow the [troubleshooting steps](guide.md#troubleshooting). For a run without a precompiled archive, unset `METALC_BINARY_ARCHIVE` and use `make test-metal`. For the guest, ensure hardware virtualization is available. Install `ld.lld` for the additional Clang guest and fetch zlib for the compressed input check.
+The archive requires the [matching GPU and OS](guide.md#precompile-metal-pipelines). The **cmetal-archive → My Mac** scheme runs the same checks in Xcode. Confirm that this scheme is still selected after regenerating the project. If the first test times out, follow the [troubleshooting steps](guide.md#troubleshooting). For a run without a precompiled archive, unset `CMETAL_BINARY_ARCHIVE` and use `make test-metal`. For the guest, ensure hardware virtualization is available. Install `ld.lld` for the additional Clang guest and fetch zlib for the compressed input check.
 
 ## Integration coverage
 
@@ -68,7 +81,7 @@ Run this block from the repository root. The checksum file contains a relative f
 (
     set -eu
     cd build/release
-    name=metalc-0.2.0-dev
+    name=cmetal-0.2.0-rc.1
     shasum -a 256 -c "$name.tar.gz.sha256"
     scratch=$(mktemp -d)
     tar -xzf "$name.tar.gz" -C "$scratch"
@@ -76,8 +89,8 @@ Run this block from the repository root. The checksum file contains a relative f
     shasum -a 256 -c MANIFEST.sha256
     make check-docs
     make
-    ./build/metalc --version
-    ./build/metalc --cpu examples/fibonacci.c -o build/fibonacci
+    ./build/cmetal --version
+    ./build/cmetal --cpu examples/fibonacci.c -o build/fibonacci
     ./build/fibonacci
     make test test-sdk
 )

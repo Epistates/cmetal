@@ -1,4 +1,4 @@
-// Compile the same source with Apple Clang and MetalC for Darwin arm64.
+// Compile the same source with Apple Clang and CMetal for Darwin arm64.
 #include <stddef.h>
 #include <wchar.h>
 #include <wctype.h>

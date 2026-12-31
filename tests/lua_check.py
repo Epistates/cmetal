@@ -66,19 +66,19 @@ def main():
         parser.error("Run make fetch-lua or set LUA_SRC to the src directory and LUA_TESTS to the Lua tests.")
     files = sorted(src.glob("*.c"))
     names = sorted(p.name for p in tests.glob("*.lua"))
-    cc = Path(os.getenv("METALC", ROOT / "build/metalc")).resolve()
+    cc = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
     mode = "--verify" if args.verify else "--cpu"
     print(f"Testing {src} with {cc.name} {mode}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="metalc-lua-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cmetal-lua-") as tmp:
         root = Path(tmp)
-        clang, metalc = root / "clang", root / "metalc"
+        clang, cmetal = root / "clang", root / "cmetal"
         expected = compile_all(clang, [*CLANG, "-std=c99", "-O2"], src, files)
-        actual = compile_all(metalc, [cc, mode, "--repeat", "2"], src, files)
+        actual = compile_all(cmetal, [cc, mode, "--repeat", "2"], src, files)
         if not expected or actual != expected:
             raise SystemExit(f"symbol mismatch: {sorted(set(expected) ^ set(actual))}")
         print(f"ok   {len(files)} Lua objects, {len(actual)} exported definitions", flush=True)
         binaries = []
-        for driver, library in ((clang, clang), (clang, metalc), (metalc, clang), (metalc, metalc)):
+        for driver, library in ((clang, clang), (clang, cmetal), (cmetal, clang), (cmetal, cmetal)):
             out = root / f"{driver.name}-{library.name}"
             link(out, driver, library)
             binaries.append(out)
@@ -88,7 +88,7 @@ def main():
         entries = sum(line.lstrip().startswith("&&L_OP_") for line in (src / "ljumptab.h").read_text().splitlines())
         for tag, compiler, library in (("clang", [*CLANG, "-O2"], clang),
                                        ("plain", [cc, mode, "-O0"], clang),
-                                       ("metalc", [cc, mode, "-O1"], metalc)):
+                                       ("cmetal", [cc, mode, "-O1"], cmetal)):
             vm = root / f"vm-{tag}.o"
             subprocess.run([*compiler, "-std=gnu99", "-DLUA_USE_POSIX", "-DLUA_USE_JUMPTABLE=1",
                             "-I", src, "-c", src / "lvm.c", "-o", vm], check=True, timeout=480)
@@ -144,7 +144,7 @@ print(_VERSION, total)
                 result = execute(work, reader / "lua", "-E", "reader.luac")
                 if result != b"Lua 5.4\t11440\n":
                     raise SystemExit(f"{writer.name} -> {reader.name} returned {result!r}")
-        print("ok   exchanged bytecode across Clang and MetalC interpreters and libraries", flush=True)
+        print("ok   exchanged bytecode across Clang and CMetal interpreters and libraries", flush=True)
         for folder in (binaries[0], *binaries[3:]):
             user_suite(folder / "lua", tests)
 
