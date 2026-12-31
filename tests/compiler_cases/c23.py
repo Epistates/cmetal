@@ -1,0 +1,350 @@
+import re
+import random
+import subprocess
+from pathlib import Path
+
+from .harness import CC, CLANG, ROOT, run, source
+
+
+def c23_abi():
+    test = ROOT / "tests/c23.c"
+    compilers = [CLANG + ["-std=c23", "-O2"], CC + ["-std=c23", "-O0"],
+                 CC + ["-std=gnu2x", "-O1"], CC + ["-std=c2x", "-O2"]]
+    expected = "".join(f"{i + 5} 37.500 {1047 + i}\n" for i in range(4))
+    for k, cc in enumerate(compilers):
+        run(*cc, "-c", test, "-o", f"callee{k}.o")
+        run(*cc, "-DCALLER", "-c", test, "-o", f"caller{k}.o")
+    for i in range(len(compilers)):
+        for j in range(len(compilers)):
+            run(*CLANG, f"caller{i}.o", f"callee{j}.o", "-o", "c23-call")
+            result = run("./c23-call")
+            assert result.stdout == expected, (i, j, result)
+    print("ok   C23 bool, nullptr_t, auto, typeof, UTF-8, and variadic calls across 16 ABI pairings")
+
+
+def c23_preprocessing():
+    macros = r"""
+#define EMPTY
+#define ONLY(x, ...) __VA_OPT__(x)
+#define BAD(x,y) x
+#define TEXT(...) #__VA_ARGS__
+#define EXPAND(...) TEXT(__VA_ARGS__)
+#define TWO(prefix,...) prefix __VA_OPT__(, __VA_ARGS__)
+#define STR(x,...) #__VA_OPT__(x + __VA_ARGS__)
+#define JOIN(x,...) left ## __VA_OPT__(x) ## right
+#define CHAIN(x,...) __VA_OPT__(a x ## x) ## b
+#define RAW(x,...) __VA_OPT__(x ## __VA_ARGS__) #__VA_ARGS__
+#define WORD 34
+#define FAKE(...) EMPTY
+#define STR2(x,...) #__VA_OPT__(x##x x##x)
+#define XSEP(...) __VA_OPT__((1, 2)) __VA_OPT__(= 17) __VA_OPT__()
+#define RECURSE(n,...) n __VA_OPT__(RECURSE(__VA_ARGS__))
+ONLY(BAD())
+ONLY(BAD(), EMPTY)
+ONLY(__COUNTER__, FAKE(aa))
+__COUNTER__
+TWO(5,EMPTY)
+TWO(6,1,2)
+STR(WORD)
+STR(WORD, WORD)
+JOIN(WORD, )
+JOIN(WORD, EMPTY)
+JOIN(WORD, YES)
+CHAIN(, 2)
+STR2(, 3)
+STR2(a, 3)
+RAW(abc, WORD)
+RAW(WORD, EMPTY)
+XSEP(0)
+XSEP()
+RECURSE(1,2,3)
+EXPAND(TWO(hello, world))
+EXPAND(TWO(hello))
+EXPAND(TWO(hello, EMPTY))
+EXPAND(TWO(hello, ,))
+#define TEST(a,...) __VA_OPT__(a, __VA_ARGS__)
+TEST(__COUNTER__,__COUNTER__)
+#define CALL(...) __VA_OPT__(TWO(17,__VA_ARGS__))
+CALL(1,
+     2)
+#define OTHER(...)
+#if false
+#error false
+#elifndef WORD
+#error present
+#elifdef WORD
+    twenty_three
+#else
+#error missed
+#endif
+"""
+    def normalized(text):
+        # -E inserts conservative token gaps in MetalC. Keep whitespace
+        # within stringified arguments significant.
+        return re.findall(r'"(?:\\.|[^"\\])*"|\w+|[^\s]', text)
+    path = source("vopt.c", macros)
+    oracle = normalized(run(*CLANG, "-std=c23", "-E", "-P", path).stdout)
+    for full in (False, True):
+        prefix = ""
+        if full:
+            # Consume the 16,384-entry replacement cache before these macros.
+            prefix = "".join(f"#define F{i} 0 + 1 + 2 + 3 + 4\n" for i in range(1900))
+        source("vopt.c", prefix + macros)
+        for mode in ["c23", "gnu23"]:
+            actual = normalized(run(*CC, "-std=" + mode, "-E", path).stdout)
+            assert actual == oracle, (full, mode, actual, oracle)
+
+    # A top-level elifdef disables the usual #ifndef include-guard shortcut.
+    source("branch23.h", "#ifndef HIT\n#define HIT\nint a;\n#elifdef HIT\nint b;\n#endif\n")
+    path = source("branch23.c", '#include "branch23.h"\n#include "branch23.h"\nint main(){return a+b;}\n')
+    run(*CC, "-std=c23", path, "-o", "branch23")
+    run("./branch23")
+
+    # Cross line-splice and normalization chunk boundaries in both a
+    # digit separator and a prefixed character. Retain original spelling.
+    lines = ["#define SPELL(x) #x\n", "int main(){\n"]
+    for i in range(512):
+        lines.append(" " * (i % 512) + "if (0xA'\\\nB/**/ != 171 || u8'/'!=47 || 4'0!=40) return 1;\n")
+    lines.append("return SPELL(4'32)[1] != '\\'';\n}\n")
+    path = source("chunks23.c", "".join(lines))
+    for cc in (CLANG, CC):
+        run(*cc, "-std=c23", path, "-o", "chunks23")
+        run("./chunks23")
+    print("ok   C23 optional arguments, token pasting, stringification, cached and rescanned macros, literal edges")
+
+
+def c23_bits():
+    import struct
+    # The macOS SDK in Xcode 27.2 has no stdbit.h. Check the semantics
+    # with integer bit lengths, avoiding the compiler's own bit builtins.
+    ranks = [("unsigned char", "uc", 8), ("unsigned short", "us", 16), ("unsigned", "ui", 32),
+             ("unsigned long", "ul", 64), ("unsigned long long", "ull", 64)]
+    names = ("leading_zeros leading_ones trailing_zeros trailing_ones first_leading_zero "
+             "first_leading_one first_trailing_zero first_trailing_one count_zeros count_ones "
+             "has_single_bit bit_width bit_floor bit_ceil").split()
+    source_lines = [r"""
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdbit.h>
+#include <stdckdint.h>
+#include <assert.h>
+#include <stdalign.h>
+#include <stdbool.h>
+#include <uchar.h>
+#include <threads.h>
+#if defined(bool) || defined(true) || defined(false) || defined(alignas) || defined(alignof) || \
+    defined(static_assert) || defined(thread_local)
+#error keyword shadowed by a macro
+#endif
+#if __STDC_ENDIAN_NATIVE__ != __STDC_ENDIAN_LITTLE__ || __STDC_ENDIAN_NATIVE__ == __STDC_ENDIAN_BIG__
+#error endian
+#endif
+#if __STDC_VERSION_STDBIT_H__ != 202311L || __STDC_VERSION_STDCKDINT_H__ != 202311L
+#error headers
+#endif
+static_assert(BOOL_WIDTH == 1 && INT_WIDTH == 32 && UINT_WIDTH == INT_WIDTH);
+static_assert(UINT_FAST64_WIDTH == 64 && INT_LEAST16_WIDTH == 16 && WCHAR_WIDTH == 32);
+static_assert(SIZE_WIDTH == 64 && PTRDIFF_WIDTH == 64 && WINT_WIDTH == 32);
+static_assert(_Generic(u8'Z', char8_t: 1, default: 0));
+typedef unsigned long long U;
+int main(void) {
+    int n = 0, a = INT_MAX;
+    short result[2];
+    assert((int[]){1, 3}[1] == 3);
+    assert(ckd_add(result+n++, a, 1) && result[0] == 0 && n == 1);
+    assert(ckd_mul(result+1, 256, 256) && result[1] == 0);
+    assert(!ckd_sub(result, 3u, 50ll) && result[0] == -47);
+    U v;
+"""]
+    data, expected = bytearray(), bytearray()
+    rng = random.Random(49236)
+    for typ, suffix, bits in ranks:
+        maximum = (1 << bits) - 1
+        values = range(1 << bits) if bits <= 16 else [
+            *(rng.getrandbits(bits) for _ in range(4096)),
+            *(max(0, min(maximum, (1 << k) + delta)) for k in range(bits + 1) for delta in (-1, 0, 1))
+        ]
+        source_lines.append(f"    for (int j=0;j<{len(values)};++j) {{")
+        source_lines.append(f"        assert(fread(&v, sizeof v, 1, stdin)==1); {typ} x=({typ})v;")
+        source_lines.append(f"        {typ} y=7; assert(stdc_count_ones(y++)==3 && y==8);")
+        source_lines.append("        U r[14];")
+        for k, name in enumerate(names):
+            expr = f"stdc_{name}(x)"
+            result = typ if k >= 12 else "bool" if k == 10 else "unsigned"
+            source_lines.append(f"        assert(_Generic({expr}, {result}:1, default:0));")
+            if k == 13:
+                # An unrepresentable power of two is outside the C23 domain.
+                source_lines.append(f"        if (v > {1 << (bits - 1)}ULL) r[13]=0; else {{")
+            source_lines.append(f"        r[{k}]={expr}; assert(r[{k}]==(&stdc_{name}_{suffix})(x));")
+            if k == 13:
+                source_lines.append("        }")
+        source_lines.append("        assert(fwrite(r,sizeof r,1,stdout)==1); }")
+        for v in values:
+            inv = v ^ maximum
+            leading0 = bits - v.bit_length()
+            leading1 = bits - inv.bit_length()
+            trailing0 = (v & -v).bit_length() - 1 if v else bits
+            trailing1 = (inv & -inv).bit_length() - 1 if inv else bits
+            ones = bin(v).count("1")
+            floor = 1 << (v.bit_length() - 1) if v else 0
+            ceil = 1 << max(0, v - 1).bit_length()
+            data.extend(struct.pack("<Q", v))
+            expected.extend(struct.pack("<14Q", leading0, leading1, trailing0, trailing1,
+                                        leading1 + 1 if inv else 0, leading0 + 1 if v else 0,
+                                        trailing1 + 1 if inv else 0, trailing0 + 1 if v else 0,
+                                        bits - ones, ones, ones == 1, v.bit_length(), floor, ceil & maximum))
+    path = source("bits23.c", "\n".join(source_lines) + "\n    return fflush(stdout)!=0;\n}\n")
+    for opts in (["-std=c23", "-O0"], ["-std=gnu23", "-O2", "-fuse-ld=metal"]):
+        run(*CC, *opts, path, "-o", "bits23")
+        result = subprocess.run(["./bits23"], input=bytes(data), capture_output=True, timeout=60)
+        assert result.returncode == 0, result.stderr
+        if result.stdout != expected:
+            pos = next((i for i, (x, y) in enumerate(zip(result.stdout, expected)) if x != y),
+                       min(len(result.stdout), len(expected)))
+            raise AssertionError((opts, names[pos // 8 % 14], pos // 112, len(result.stdout)))
+    print(f"ok   C23 checked arithmetic and {len(expected)//8:,} results from stdbit.h across five ranks")
+
+
+def c23_diagnostics():
+    for code in (
+        "const auto a=3; int main(){a=4;}", "int f(){const auto s=\"a\"; s=\"b\";return 0;}",
+        "int x=nullptr;", "double x=nullptr;", "nullptr_t x=1;", "nullptr_t x=(int*)0;",
+        "int main(){return nullptr;}", "int main(){return (int)nullptr;}",
+        "int main(){return nullptr+1;}", "int main(){return 0==nullptr?1:nullptr;}",
+        "int main(){int x=0;return x==nullptr;}", "int main(){return (nullptr_t)(int*)0!=nullptr;}",
+        "int main(){int x=0;nullptr_t y=x;return !!y;}", "int main(){nullptr_t x=0;x++;}",
+        "int main(){switch(nullptr){default:return 1;}}", "int main(){return +nullptr;}",
+        "int main(){return nullptr<nullptr;}", "int main(){int x=0;return *(nullptr+&x);}",
+        "int f();int main(){return f(5);}", "int f(x) int x; {return x;}",
+        "void g(void (*f)()){f(3);}", "int f(...){return 1;} int f();",
+        "int x=1'u;", "int x=0x'2a;", "int x=0b'1;", "int x=1''2;",
+        "double x=12.'3;", "double x=1e'2;", "double x=1e2'f;", "double x=0xA'p3;",
+        "int x=u8'\\u00e9';", "int f(){auto v=(void)0;}",
+        "#include <stdarg.h>\nint main(){va_list a;va_start(a);}"
+    ):
+        path = source("reject23.c", "#include <stddef.h>\n" + code)
+        run(*CLANG, "-std=c23", "-c", path, fails=True)
+        run(*CC, "-std=c23", "-c", path, fails=True)
+    for code in ("#define A(x) __VA_OPT__(x)", "#define A(...) __VA_OPT__",
+                 "#define A(...) __VA_OPT__((1)", "#define A(...) __VA_OPT__(__VA_OPT__(x))",
+                 "#define A(...) __VA_OPT__(## x)", "#define A(...) __VA_OPT__(x ##)",
+                 "#define __VA_OPT__ 23", "#define A(__VA_OPT__,...) 2",
+                 "#elifdef X", "#if 0\n#elifndef X Y\n#endif", "#if 0\n#elifdef\n#endif"):
+        run(*CC, "-std=c23", "-E", source("reject23.c", code), fails=True)
+    earlier = source("before23.c", "int bool,true,false,nullptr,typeof,alignas,alignof,static_assert,thread_local;")
+    run(*CC, "-std=c23", "-std=c17", "-c", earlier)
+    run(*CC, "-std=c17", "-std=c23", "-c", earlier, fails=True)
+    print("ok   C23 conversion, declaration, variadic, literal and directive diagnostics, C17 isolation")
+
+
+def c23_embed():
+    includes = Path("embed-includes")
+    data = Path("binary data")
+    includes.mkdir()
+    data.mkdir()
+    (includes / "token.h").write_bytes(b"#define N 3\n")
+    (data / "token.h").write_bytes(b"xyz")
+    (data / "empty.bin").write_bytes(b"")
+    (data / "probe only").write_bytes(b"?")
+    payload = b"/* \x00\xff\\\r\n'// \"\n" + bytes(range(256)) * 256 + b"\xff\x00/*"
+    (data / "scan.bin").write_bytes(payload)
+    quoted = source("both.h", "#define B 7 /* comment */\n")
+    path = source("resource.c", r"""
+#include <stdio.h>
+#include <token.h>
+#include "both.h"
+#define scan different
+#define FILE_MACRO "scan.bin"
+#define LEN(x) ((x) * 2)
+#if !defined(__has_embed) || __STDC_EMBED_FOUND__ != 1 || __STDC_EMBED_EMPTY__ != 2 || \
+    __STDC_EMBED_NOT_FOUND__ != 0
+#error feature macros
+#endif
+#if !__has_embed("probe only") || __has_embed("missing") || __has_embed("both.h" some::extension(5))
+#error resource lookup
+#endif
+#if __has_embed(<scan.bin> limit(0)) != __STDC_EMBED_EMPTY__ || \
+    __has_embed(FILE_MACRO limit(1)) != __STDC_EMBED_FOUND__ || \
+    __has_embed("empty.bin") != __STDC_EMBED_EMPTY__
+#error resource sizes
+#endif
+#if 0
+#embed "ignored"
+#endif
+static const unsigned char a[] = {
+#embed <scan.bin> prefix(B, ) suffix(, N)
+};
+static const unsigned char b[] = {
+#embed FILE_MACRO __limit__(LEN(13) + N) __suffix__(, 4) __prefix__(5, )
+};
+static const unsigned char c[] = {
+#embed "empty.bin" prefix(3) suffix(8) if_empty(7, 8)
+};
+static const unsigned char d[] = {
+#embed "scan.bin" limit(0) __if_empty__(42)
+};
+static const unsigned char e[] = {
+#embed <token.h>
+};
+static const unsigned char f[] = {
+#embed "both.h"
+};
+#define OUT(x) if (fwrite(x,1,sizeof x,stdout)!=sizeof x) return 1
+int main() {
+    OUT(a); OUT(b); OUT(c); OUT(d); OUT(e); OUT(f);
+    return fflush(stdout)!=0;
+}
+""")
+    expected = b"\x07" + payload + b"\x03\x05" + payload[:29] + b"\x04\x07\x08*xyz" + quoted.read_bytes()
+    flags = ["-std=c23", "-I", includes, f"--embed-dir={data}"]
+    for cc in (CLANG, CC + ["-O0"], CC + ["-O2", "-fuse-ld=metal"]):
+        run(*cc, *flags, "-MD", "-MF", "resource.d", path, "-o", "output")
+        actual = subprocess.check_output(["./output"], timeout=30)
+        assert actual == expected, (cc, len(actual), len(expected))
+        if cc[0] == CC[0]:
+            deps = Path("resource.d").read_text().replace("\\ ", " ")
+            for name in ("scan.bin", "probe only", "empty.bin", "embed-includes/token.h", "binary data/token.h", "both.h"):
+                assert deps.count(name) == 1, (name, deps)
+            assert "missing" not in deps and "ignored" not in deps, deps
+
+    # A shared header with a growing resource and a fresh spelling store
+    # following the include must be equivalent to independent processing.
+    source("resource.h", r"""
+#pragma once
+#if __has_embed("scan.bin")
+static const unsigned char shared[] = {
+#embed "scan.bin" prefix(__COUNTER__,) suffix(, __COUNTER__)
+};
+#endif
+""")
+    paths = [source(f"r{i}.c", '#include "resource.h"\nint v%d = __COUNTER__;\n' % i) for i in range(4)]
+    out = run(*CC, *flags, "--repeat", "2", "-E", paths[0]).stdout
+    assert re.search(r"=\s*2\s*;", out) and out.count("0,1,2,3,4,5,6,7") == 256
+    run(*CC, *flags, "--stats", "--outdir", "embed-group", *paths)
+    run(*CC, *flags, "--no-share-headers", "--outdir", "embed-solo", *paths)
+    for path in paths:
+        obj = path.with_suffix(".o")
+        assert (Path("embed-group") / obj).read_bytes() == (Path("embed-solo") / obj).read_bytes()
+
+    # A successful probe records an input even without a following #embed.
+    # The store is per build. The same worker must notice resource changes.
+    p = source("change.c", '#if __has_embed("change") == 1\n#embed "change"\n#else\nabsent\n#endif\n')
+    for raw, expected_text in [(b"abc", "97,98,99"), (b"", "absent"), (b"\0\xff", "0,255")]:
+        (data / "change").write_bytes(raw)
+        assert run(*CC, *flags, "-E", p).stdout.strip() == expected_text
+    conflict = data / "change"
+    run(*CC, *flags, "-E", p, "-o", conflict, fails=True)
+    assert conflict.read_bytes() == b"\0\xff"
+    for params in ('"absent"', '"empty.bin" bogus(23)', '"scan.bin" limit(-3)',
+                   '"scan.bin" limit(4) limit(2)', '"scan.bin" limit()', '"scan.bin" limit(1/0)',
+                   '"scan.bin" prefix', '"scan.bin" suffix([1})', '"scan.bin" if_empty((3)',
+                   '"scan.bin" limit(1) suffix(2) __suffix__(3)', '<token.h',
+                   '"scan.bin" if_empty({1,2)', '"scan.bin" impl::mode(x)'):
+        path = source("invalid-resource.c", "#embed " + params + "\n")
+        result = run(*CC, *flags, "-E", path, fails=True)
+        assert "invalid-resource.c:1:" in result.stderr, result.stderr
+    path = source("bad-search.c", "#embed <scan.bin>\n")
+    run(*CC, "-std=c23", "-I", data, "-E", path, fails=True)
+    run(*CC, "-std=c17", "--embed-dir", data, "-E", path, fails=True)
+    print(f"ok   C23 #embed, {len(expected):,} raw bytes, resource probes, limits, dependencies and source protection")
