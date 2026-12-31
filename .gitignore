@@ -1,0 +1,17 @@
+/build/
+/a.out
+*.o
+*.dSYM/
+*.xcresult/
+.DS_Store
+DerivedData/
+xcuserdata/
+*.xcuserstate
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx

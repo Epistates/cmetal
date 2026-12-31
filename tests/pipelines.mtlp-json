@@ -1,0 +1,48 @@
+{
+  "libraries": {
+    "paths": [{ "label": "Compiler", "path": "./compiler.metallib" }]
+  },
+  "pipelines": {
+    "compute_pipelines": [
+      { "compute_function": "alias:Compiler#summarizeNormalization" },
+      { "compute_function": "alias:Compiler#normalizeSources" },
+      { "compute_function": "alias:Compiler#emitNormalization" },
+      { "compute_function": "alias:Compiler#copyPrefixes" },
+      { "compute_function": "alias:Compiler#preprocessSources" },
+      { "compute_function": "alias:Compiler#summarizeChunks" },
+      { "compute_function": "alias:Compiler#summarizeBlocks" },
+      { "compute_function": "alias:Compiler#scanChunks" },
+      { "compute_function": "alias:Compiler#scanBlocks" },
+      { "compute_function": "alias:Compiler#lexChunks" },
+      { "compute_function": "alias:Compiler#layoutTypes" },
+      { "compute_function": "alias:Compiler#resolveAliases" },
+      { "compute_function": "alias:Compiler#readHeaders" },
+      { "compute_function": "alias:Compiler#indexFunctions" },
+      { "compute_function": "alias:Compiler#scheduleSymbols" },
+      { "compute_function": "alias:Compiler#parseBodies" },
+      { "compute_function": "alias:Compiler#simplifyBodies" },
+      { "compute_function": "alias:Compiler#initializeObjects" },
+      { "compute_function": "alias:Compiler#markDefinitions" },
+      { "compute_function": "alias:Compiler#lowerBodies" },
+      { "compute_function": "alias:Compiler#mapDebugLines" },
+      { "compute_function": "alias:Compiler#layoutObject" },
+      { "compute_function": "alias:Compiler#packObject" },
+      { "compute_function": "alias:Compiler#indexMembers" },
+      { "compute_function": "alias:Compiler#layoutLibrary" },
+      { "compute_function": "alias:Compiler#mergeExports" },
+      { "compute_function": "alias:Compiler#packLibrary" },
+      { "compute_function": "alias:Compiler#resolveSymbols" },
+      { "compute_function": "alias:Compiler#layoutLink" },
+      { "compute_function": "alias:Compiler#bindSymbols" },
+      { "compute_function": "alias:Compiler#copyObjects" },
+      { "compute_function": "alias:Compiler#relocateObjects" },
+      { "compute_function": "alias:Compiler#layoutProgram" },
+      { "compute_function": "alias:Compiler#clearProgram" },
+      { "compute_function": "alias:Compiler#headerProgram" },
+      { "compute_function": "alias:Compiler#exportProgram" },
+      { "compute_function": "alias:Compiler#copyProgram" },
+      { "compute_function": "alias:Compiler#relocateProgram" },
+      { "compute_function": "alias:Compiler#chainProgram" }
+    ]
+  }
+}

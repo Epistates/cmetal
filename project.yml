@@ -1,0 +1,94 @@
+name: metalc
+options:
+  deploymentTarget:
+    macOS: "13.0"
+fileGroups:
+  - docs
+  - examples
+  - scripts
+  - Makefile
+  - README.md
+  - CHANGELOG.md
+  - CONTRIBUTING.md
+  - NOTICE.md
+  - LICENSE-APACHE
+  - LICENSE-MIT
+targets:
+  metalc:
+    type: tool
+    platform: macOS
+    sources:
+      - path: src
+        excludes: [compiler.metal]
+      - path: src/compiler.metal
+        buildPhase: none
+    settings:
+      base:
+        ARCHS: arm64
+        CLANG_CXX_LANGUAGE_STANDARD: c++17
+        CLANG_ENABLE_OBJC_ARC: YES
+        OTHER_LDFLAGS: '$(inherited) -Wl,-sectcreate,__TEXT,__metallib,"$(DERIVED_FILE_DIR)/compiler.metallib"'
+    dependencies:
+      - sdk: Foundation.framework
+      - sdk: Metal.framework
+    preBuildScripts:
+      - name: Compile Metal passes
+        script: |
+          set -eu
+          cd "$SRCROOT"
+          /usr/bin/make build/compiler.metallib
+          cp build/compiler.metallib "$SCRIPT_OUTPUT_FILE_0"
+        inputFiles:
+          - $(SRCROOT)/src
+          - $(SRCROOT)/scripts/metal-tool.sh
+          - $(SRCROOT)/Makefile
+        outputFiles:
+          - $(DERIVED_FILE_DIR)/compiler.metallib
+        basedOnDependencyAnalysis: false
+  MetalTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: tests
+        includes: [MetalTests.m]
+    settings:
+      base:
+        ARCHS: arm64
+        PRODUCT_BUNDLE_IDENTIFIER: local.metalc.tests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: metalc
+        link: false
+schemes:
+  metalc-archive:
+    build:
+      targets:
+        metalc: all
+    test:
+      targets: [MetalTests]
+      environmentVariables:
+        METALC_BINARY_ARCHIVE: "$(SRCROOT)/build/device.metallib"
+    run:
+      config: Debug
+      environmentVariables:
+        METALC_BINARY_ARCHIVE: "$(SRCROOT)/build/device.metallib"
+      commandLineArguments:
+        "--verify": true
+        "--stats": true
+        "-c": true
+        "$(SRCROOT)/examples/fibonacci.c": true
+        "-o $(BUILT_PRODUCTS_DIR)/fibonacci.o": true
+  metalc:
+    build:
+      targets:
+        metalc: all
+    test:
+      targets: [MetalTests]
+    run:
+      config: Debug
+      commandLineArguments:
+        "--verify": true
+        "--profile": true
+        "-c": true
+        "$(SRCROOT)/examples/fibonacci.c": true
+        "-o $(BUILT_PRODUCTS_DIR)/fibonacci.o": true

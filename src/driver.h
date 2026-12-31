@@ -1,0 +1,1350 @@
+#pragma once
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#include <mach-o/getsect.h>
+#include <mach-o/ldsyms.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "compiler.metal"
+#include "system_link.h"
+#include "source_index.h"
+
+namespace mc {
+using Clock = std::chrono::steady_clock;
+static_assert(offsetof(WorkGrid, groups) == 0 &&
+              offsetof(WorkGrid, count) == sizeof(MTLDispatchThreadgroupsIndirectArguments));
+static_assert(sizeof(WorkGrid) == 7 * sizeof(uint));
+
+// Up through one threadgroup per kernel, direct dispatch already
+// fits without a scheduling pass or an indirect argument fetch.
+inline bool compactJobs(Offsets total) { return total.chunk * WorkersPerChunk > 128; }
+
+struct CodeOptions {
+    uint optimize = 1;
+    bool inlineLeaves = true, jumpTables = true, siblingCalls = true, hidden = false;
+    bool allowPointerSign = false, gnu = false, shareHeaders = true, guardCache = true, debug = false;
+    bool standalone = false;
+    uint plainChar = CharType, version = 199901;
+
+    bool operator==(const CodeOptions &other) const {
+        return optimize == other.optimize && inlineLeaves == other.inlineLeaves && hidden == other.hidden &&
+               allowPointerSign == other.allowPointerSign && gnu == other.gnu && shareHeaders == other.shareHeaders &&
+               guardCache == other.guardCache && debug == other.debug && standalone == other.standalone &&
+               plainChar == other.plainChar && version == other.version &&
+               jumpTables == other.jumpTables && siblingCalls == other.siblingCalls;
+    }
+};
+
+// Never hide a verifier discrepancy by replaying a batch one file at a time.
+struct VerificationFailure : std::runtime_error { using std::runtime_error::runtime_error; };
+
+inline double milliseconds(Clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+inline std::runtime_error failure(const char *action, NSError *error) {
+    return std::runtime_error(std::string(action) + ": " +
+                              (error ? error.localizedDescription.UTF8String : "no result"));
+}
+
+template<class T>
+struct Buffer {
+    id<MTLBuffer> metal = nil;
+    std::unique_ptr<T[]> host;
+    T *data = nullptr;
+    size_t capacity = 0, peakBytes = 0;
+
+    // Transfer ownership only after the producing command has finished.
+    // The next stage supplies a new element type and overwrites every
+    // live entry. CPU buffers retain their own typed storage.
+    template<class U>
+    void takeMetal(Buffer<U> &from) {
+        if (!from.metal) return;
+        if (metal || host || from.host) throw std::runtime_error("conflicting compiler buffers");
+        metal = from.metal;
+        data = static_cast<T *>(metal.contents);
+        capacity = metal.length / sizeof(T);
+        from.metal = nil;
+        from.data = nullptr;
+        from.capacity = 0;
+    }
+
+    bool reserve(id<MTLDevice> device, size_t count) {
+        peakBytes = std::max(peakBytes, sizeof(T) * count);
+        if (capacity >= count) return false;
+        if (device) {
+            auto replacement = [device newBufferWithLength:sizeof(T) * count options:MTLResourceStorageModeShared];
+            if (!replacement) throw std::runtime_error("Metal buffer allocation failed");
+            metal = replacement;
+            data = static_cast<T *>(metal.contents);
+        } else {
+            host.reset(new T[count]);
+            data = host.get();
+        }
+        capacity = count;
+        return true;
+    }
+};
+
+// The high-water mark of each buffer survives until the Compiler is destroyed.
+// A batch finishes before the next reserve or write, even on --repeat.
+struct Arena {
+    Buffer<File> files;
+    Buffer<uint> owners;
+    Buffer<uchar> src;
+    Buffer<Chunk> chunks;
+    Buffer<LexBlock> blocks;
+    Buffer<Token> tokens;
+    Buffer<HeaderGroup> headers;
+    Buffer<WorkGrid> grids;
+    Buffer<Symbol> symbols;
+    Buffer<Records> records;
+    Buffer<uint> table;
+    Buffer<Scratch> scratch;
+    Buffer<Op> ir;
+    Buffer<Body> bodies;
+    Buffer<uint> code;
+    Buffer<Reloc> relocs;
+    Buffer<Initial> initials;
+    Buffer<uint> object;
+    Buffer<LineRow> trace;
+    Buffer<SourceDocument> documents;
+    Buffer<uint> positions;
+    Buffer<uchar> names;
+    uint allocations = 0;
+    size_t bytes = 0, reused = 0;
+    size_t symbolPeak = 0, tablePeak = 0;
+    struct SymbolHint { uint size, count; };
+    SymbolHint priorSymbols[MaxBatchFiles] = {};
+
+    template<class T>
+    void ensure(id<MTLDevice> device, Buffer<T> &buf, uint count) {
+        allocations += buf.reserve(device, count);
+        bytes += buf.capacity * sizeof(T);
+    }
+
+    Offsets prepare(id<MTLDevice> device, const CompilerInput *sources, uint count, const CodeOptions &code,
+                    const DebugInputs &debug, size_t first, Buffer<uchar> *expanded, uint cursor,
+                    const uint *symbolSlots) {
+        bytes = 0;
+        ensure(device, files, count);
+        Offsets total = {};
+        size_t sourceBytes = 0;
+        for (uint i = 0; i < count; ++i) {
+            sourceBytes += sources[i].size();
+            if (sourceBytes > (count == 1 ? MaxSource : BatchBytes))
+                throw std::runtime_error("compiler input exceeds batch capacity");
+            uint n = uint(sources[i].size());
+            File &f = files.data[i];
+            f = File{};
+            f.unit.size = n;
+            f.unit.symbolCapacity = symbolSlots[i];
+            f.unit.allowPointerSign = code.allowPointerSign;
+            f.unit.gnu = code.gnu;
+            f.unit.version = code.version;
+            f.unit.plainChar = code.plainChar;
+            f.unit.hidden = code.hidden;
+            f.optimize = code.optimize;
+            f.inlineLeaves = code.inlineLeaves;
+            f.jumpTables = code.optimize && code.jumpTables;
+            f.siblingCalls = code.siblingCalls;
+            if (code.debug) {
+                f.sources = debug.units.at(first + i);
+                f.unit.debugBudget = debugBudget(f.sources, n);
+            }
+            f.base = total;
+            if (expanded && sources[i].offset != None) {
+                f.textBase = sources[i].offset;
+                if (size_t(f.textBase) + n >= expanded->capacity ||
+                    expanded->data + f.textBase != reinterpret_cast<const uchar *>(sources[i].text.data()))
+                    throw std::runtime_error("invalid shared source slice");
+            } else {
+                f.textBase = cursor;
+                cursor += n + 1;
+            }
+            total.source += n + 1;
+            total.chunk += chunksFor(n);
+            total.scheduler += schedulerLanes(n);
+            // The CPU reference always takes the direct scan path.
+            f.blockCount = device ? blocksFor(n) : 0;
+            total.block += f.blockCount;
+            total.symbol += f.unit.symbolCapacity;
+            total.table += tableSize(f.unit.symbolCapacity);
+            total.ir += maxIR(n);
+            total.code += maxCode(n);
+            total.object += objectWords(n, n, code.gnu, f.unit.debugBudget);
+        }
+
+        bool compact = device && compactJobs(total);
+        ensure(device, owners, total.chunk + (compact ? total.scheduler : 0));
+        if (expanded && cursor > expanded->capacity) throw std::runtime_error("invalid source tail");
+        ensure(device, src, expanded ? 0 : total.source);
+        ensure(device, chunks, total.chunk);
+        ensure(device, blocks, std::max(1u, total.block));
+        // On Metal the compact lists occupy the same buffer as the
+        // finished declaration headers. No pass needs both at once.
+        uint words = compact ? JobKinds * total.symbol : 0;
+        uint slots = uint((sizeof(uint) * words + sizeof(HeaderGroup) - 1) / sizeof(HeaderGroup));
+        ensure(device, headers, std::max(total.chunk, slots));
+        ensure(device, grids, JobKinds);
+        ensure(device, symbols, total.symbol);
+        ensure(device, records, count);
+        ensure(device, table, total.table);
+        ensure(device, bodies, total.symbol);
+        ensure(device, names, std::max(1u, uint(debug.names.size())));
+        if (code.debug) {
+            ensure(device, documents, uint(debug.documents.size()));
+            ensure(device, positions, uint(debug.positions.size()));
+            std::copy(debug.documents.begin(), debug.documents.end(), documents.data);
+            std::copy(debug.positions.begin(), debug.positions.end(), positions.data);
+            std::copy(debug.names.begin(), debug.names.end(), names.data);
+        }
+
+        uchar *text = expanded ? expanded->data : src.data;
+        for (uint i = 0; i < count; ++i) {
+            const File &f = files.data[i];
+            if (!expanded || sources[i].offset == None) {
+                std::memcpy(text + f.textBase, sources[i].text.data(), f.unit.size);
+                text[f.textBase + f.unit.size] = 0;
+            }
+            std::fill_n(owners.data + f.base.chunk, chunksFor(f.unit.size), i);
+            if (compact) std::fill_n(owners.data + total.chunk + f.base.scheduler, schedulerLanes(f.unit.size), i);
+            for (uint j = 0; j < f.blockCount; ++j) {
+                auto &b = blocks.data[f.base.block + j];
+                uint first = j * ChunksPerBlock;
+                b.firstChunk = f.base.chunk + first;
+                b.chunkCount = std::min(uint(ChunksPerBlock), chunksFor(f.unit.size) - first);
+            }
+        }
+        return total;
+    }
+
+    void reserveBackend(id<MTLDevice> device, Offsets total, bool large) {
+        // A large file is always alone, so all its base offsets are zero.
+        // Use the GPU's exact token count instead of reserving a token, IR,
+        // code and relocation space for every source byte.
+        uint slots = total.source;
+        if (large) {
+            const Unit &u = files.data[0].unit;
+            if (u.tokens > u.size) throw std::runtime_error("invalid token count from compiler");
+            slots = u.tokens + 1;
+            total.ir = irBound(u.tokens, functionLimit(u.size));
+            total.code = codeBound(u.tokens, functionLimit(u.size));
+            total.object = objectWords(u.size, u.tokens, u.gnu, u.debugBudget);
+        }
+        ensure(device, tokens, slots);
+        ensure(device, trace, files.data[0].unit.debugBudget ? slots : 1);
+        ensure(device, ir, total.ir);
+        ensure(device, code, total.code);
+        ensure(device, relocs, slots);
+        ensure(device, initials, slots);
+        uint parsers = std::min(total.chunk * WorkersPerChunk, uint(MaxParsers));
+        if (device) {
+            // initializeObjects is the final reader of parser scratch.
+            // After its buffer barrier, markDefinitions can reuse the
+            // same storage for its queue and then for the Mach-O images.
+            static_assert(sizeof(Scratch) % sizeof(uint) == 0);
+            uint words = parsers * uint(sizeof(Scratch) / sizeof(uint));
+            ensure(device, object, std::max(total.object, words));
+            scratch.metal = object.metal;
+            reused = size_t(std::min(total.object, words)) * sizeof(uint);
+        } else {
+            // Leave the typed CPU allocations independent for verification.
+            ensure(device, scratch, 1);
+            ensure(device, object, total.object);
+        }
+    }
+};
+
+// A borrowed Mach-O image is valid until the next compilation on
+// this Compiler. The reference compiler has a separate arena.
+struct Product {
+    Unit unit;
+    std::string_view bytes;
+};
+
+// Member payloads can outlive several compilation groups. At the final
+// submission the object data already occupies its archive position after
+// the table of contents. Only the table's total length is still unknown.
+struct LibraryView {
+    std::string_view index, payload;
+};
+
+struct LibraryStorage {
+    std::vector<library::Member> slices;
+    Buffer<uchar> payload;
+    Buffer<library::Member> members;
+    Buffer<library::Name> names;
+    Buffer<library::Order> left, right;
+    Buffer<library::Plan> plan;
+    Buffer<uint> index;
+    Buffer<partial::Plan> linkPlan;
+    Buffer<partial::Binding> bindings;
+    Buffer<partial::Object> objects;
+    Buffer<partial::Fragment> fragments;
+    Buffer<program::Plan> programPlan;
+    Buffer<program::Import> imports;
+    Buffer<exports::Node> nodes;
+    Buffer<uint> programImage;
+    Buffer<uchar> sites;
+    uint used = 0, count = 0, strings = 0, sections = 0;
+
+    void reset() {
+        slices.clear();
+        used = count = strings = sections = 0;
+    }
+
+    static size_t indexBound(size_t exports, size_t chars) {
+        return library::Pairs + exports * 8 + 4 + ((chars + 7) & ~size_t(7));
+    }
+
+    // The combined header and symbol tables cannot be larger than the
+    // originals. Allow a fresh alignment gap for each contribution.
+    static size_t objectBound(size_t payloadBytes, size_t fragments) {
+        return payloadBytes + 16 * fragments + 16;
+    }
+
+    // Return false for a library requiring Darwin's 64-bit offsets or a
+    // buffer larger than this device permits. The driver can still stage
+    // members for libtool, including the ones already collected here.
+    bool append(id<MTLDevice> device, std::string_view name, const Product &product,
+                size_t &allocations, bool link) {
+        if (name.find_first_of("\r\n") != std::string_view::npos)
+            throw std::runtime_error("newline in archive member name");
+        const Unit &u = product.unit;
+        uint width = alignTo(uint(name.size()), 8) + 4;
+        size_t data = size_t(used) + library::Header + width;
+        size_t length = data + ((product.bytes.size() + 7) & ~size_t(7));
+        uint locals = u.localCount + u.labelCount;
+        uint entries = link ? u.symbolCount - locals : u.definitions + u.objects - u.localCount;
+        size_t total = size_t(count) + entries;
+        size_t chars = size_t(strings) + u.stringSize;
+        size_t bound = indexBound(total, chars);
+        size_t limit = device ? std::min<size_t>(None, device.maxBufferLength) : None;
+        if (length + bound > None || length > limit || bound > limit ||
+            total * sizeof(library::Name) > limit || (slices.size() + 1) * sizeof(library::Member) > limit)
+            return false;
+        size_t pieces = size_t(sections) + sectionCount(u);
+        if (link && (objectBound(length, pieces) > std::min<size_t>(limit, 0x7fffffffu) ||
+                     pieces * sizeof(partial::Fragment) > limit ||
+                     total * sizeof(partial::Binding) > limit)) return false;
+        size_t symbols = symbolStart(u) + size_t(locals) * 16;
+        size_t start = stringStart(u);
+        if (symbols + size_t(entries) * 16 > start || start + u.stringSize > product.bytes.size())
+            throw std::runtime_error("invalid export range from compiler");
+
+        if (length > payload.capacity) {
+            Buffer<uchar> replacement;
+            size_t growth = std::max<size_t>(65536, 2 * payload.capacity);
+            allocations += replacement.reserve(device, std::min(limit, std::max(growth, length)));
+            if (used) std::memcpy(replacement.data, payload.data, used);
+            payload = std::move(replacement);
+        }
+        auto *spelling = payload.data + used + library::Header;
+        std::memcpy(spelling, name.data(), name.size());
+        std::memset(spelling + name.size(), 0, width - name.size());
+        std::memcpy(payload.data + data, product.bytes.data(), product.bytes.size());
+        std::fill(payload.data + data + product.bytes.size(), payload.data + length, '\n');
+        slices.push_back({used, width, u.objectSize, uint(data + symbols), uint(data + start),
+                          uint(data + start + u.stringSize), count, entries, 0, 0, uint(link)});
+        sections = uint(pieces);
+        used = uint(length);
+        count = uint(total);
+        strings = uint(chars);
+        return true;
+    }
+
+    std::string_view object(size_t i) const {
+        const auto &m = slices.at(i);
+        return {reinterpret_cast<const char *>(payload.data + m.offset + library::Header + m.nameBytes),
+                m.objectBytes};
+    }
+
+    void prepare(id<MTLDevice> device, size_t &allocations, bool link) {
+        uint entries = std::max(count, 1u);
+        uint bytes = uint(indexBound(count, strings));
+        if (link) {
+            bytes = std::max(bytes, uint(objectBound(used, sections)));
+            allocations += linkPlan.reserve(device, 1);
+            allocations += bindings.reserve(device, entries);
+            allocations += objects.reserve(device, slices.size());
+            allocations += fragments.reserve(device, sections);
+            *linkPlan.data = {};
+            linkPlan.data->members = uint(slices.size());
+            linkPlan.data->names = count;
+            linkPlan.data->fragments = sections;
+            linkPlan.data->capacity = bytes;
+        }
+        allocations += members.reserve(device, slices.size());
+        allocations += names.reserve(device, entries);
+        allocations += left.reserve(device, entries);
+        allocations += right.reserve(device, entries);
+        allocations += plan.reserve(device, 1);
+        allocations += index.reserve(device, bytes / 4);
+        std::copy(slices.begin(), slices.end(), members.data);
+        *plan.data = library::Plan{uint(slices.size()), count, bytes, 0, 0, 0, 0};
+    }
+};
+
+struct PreprocessorArena {
+    Buffer<pp::Source> files;
+    Buffer<pp::NormalChunk> chunks;
+    Buffer<uchar> raw, normalized, output;
+    Buffer<uint> locations, active, origins;
+    Buffer<pp::State> states;
+    Buffer<pp::Lexeme> streams;
+    Buffer<pp::Job> jobs;
+    Buffer<pp::HeaderCache> headers;
+    uint loaded = 0, chunkCount = 0, plainBytes = 0;
+    std::vector<uint> capacities, streamCaps;
+    static constexpr uint streamLimit = 1 << 20;
+
+    struct Schedule {
+        uint pending = 0, copies = 0;
+        size_t bytes = 0, steps = 0;
+        bool grow = false;
+    };
+
+    // Only requests that reached the same opening include in this
+    // submission can share. The CPU oracle disables the optimization.
+    Schedule schedule(uint n, uint *caps, uint &history) {
+        Schedule next;
+        for (uint j = 0; j < n; ++j) {
+            auto &job = jobs.data[j];
+            if (job.status != pp::FirstRequest || job.target < job.rootLimit ||
+                !headers.data->slots[job.prefixKey]) continue;
+            // A second spelling of a once-only header could return
+            // without pushing an input. Never suspend peers for it.
+            if (states.data[j].visited[job.target >> 5] & (1u << (job.target & 31))) {
+                job.status = pp::Request;
+                continue;
+            }
+            for (uint k = 0; k < j; ++k) {
+                auto &prior = jobs.data[k];
+                if (prior.status != pp::FirstRequest || prior.prefixKey != job.prefixKey ||
+                    prior.history != job.history || prior.written != job.written ||
+                    prior.target != job.target || states.data[k].inputCount != states.data[j].inputCount) continue;
+                prior.prefixDepth = states.data[k].inputCount;
+                prior.prefixSteps = states.data[k].steps;
+                prior.prefixBytes = prior.written;
+                job.status = pp::WaitPrefix;
+                job.leader = k;
+                break;
+            }
+        }
+        // Move indices only. Waiting roots retain their original request
+        // so they can fall back if expansion fails or restarts.
+        for (uint j = 0; j < n; ++j) {
+            auto &job = jobs.data[j];
+            if (job.status == pp::Done || job.status == pp::Failed) continue;
+            // Leaders always precede their waiting peers. Give every
+            // newly shared state its own identity, even if two groups
+            // later request the same header with different macro sets.
+            if (job.status == pp::PrefixReady) job.history = ++history;
+            if (job.status == pp::FirstRequest) job.status = pp::Request;
+            if (job.status == pp::WaitPrefix) {
+                const auto &prior = jobs.data[job.leader];
+                if (prior.status == pp::PrefixReady) {
+                    if (prior.written > prior.capacity) throw std::runtime_error("invalid header prefix length");
+                    uint steps = states.data[job.leader].steps - prior.prefixSteps;
+                    if (steps <= pp::MaxSteps - states.data[j].steps) {
+                        job.status = pp::CopyPrefix;
+                        job.history = prior.history;
+                        ++next.copies;
+                        next.bytes += prior.written - prior.prefixBytes;
+                        next.steps += steps;
+                        if (caps[j] < prior.written) {
+                            caps[j] = std::min(uint(MaxSource), std::max(2 * caps[j], prior.written));
+                            next.grow = true;
+                        }
+                    } else job.status = pp::Request;
+                } else if (!prior.prefixDepth || prior.status == pp::GrowStream ||
+                           prior.status == pp::Failed || prior.status == pp::Done) {
+                    job.status = pp::Request;
+                } else continue;
+            }
+            active.data[next.pending++] = j;
+        }
+        return next;
+    }
+
+    // During growth, retain the old buffer until all occupied slices
+    // have moved. A warm allocation can move slices in place.
+    template<class T>
+    struct Repack {
+        Buffer<T> &current;
+        Buffer<T> replacement;
+        Repack(Buffer<T> &buffer, id<MTLDevice> device, uint total) : current(buffer) {
+            if (total > current.capacity) replacement.reserve(device, total);
+        }
+        void move(uint dst, uint src, uint count) {
+            if (!count) return;
+            if (replacement.data)
+                std::memcpy(replacement.data + dst, current.data + src, count * sizeof(T));
+            else if (src != dst)
+                std::memmove(current.data + dst, current.data + src, count * sizeof(T));
+        }
+        void commit() {
+            if (replacement.data) current = std::move(replacement);
+        }
+    };
+
+    // A full output slice resumes at its first uncommitted token. A
+    // larger macro stream restarts only that translation unit. Rebuild
+    // the whole group if it must split to respect either memory budget.
+    bool grow(id<MTLDevice> device, uint n, const uint *caps, const uint *streamSizes) {
+        uint bytes = 0, tokens = 0;
+        for (uint j = 0; j < n; ++j) {
+            bytes += caps[j];
+            tokens += pp::streamSpace(streamSizes[j]);
+            if (bytes > MaxSource || tokens > streamLimit) return false;
+        }
+        bytes += n; // reserve each output's sentinel, including at 16 MiB
+        Repack<uchar> text(output, device, bytes + plainBytes);
+        Repack<uint> maps(origins, device, bytes);
+        Repack<pp::Lexeme> lexemes(streams, device, tokens);
+        // Slices only grow, so a move can overwrite only slices to its
+        // right. Move the last one first, including already finished jobs.
+        for (uint index = n; index; --index) {
+            uint j = index - 1;
+            auto &job = jobs.data[j];
+            bytes -= caps[j] + 1;
+            tokens -= pp::streamSpace(streamSizes[j]);
+            uint live = job.status == pp::Grow ? job.pending.count :
+                        job.status == pp::Probe ? job.probe.count :
+                        job.status == pp::Request && job.resource ? job.embed.count : 0;
+            if (job.written > job.capacity || live > job.streamCapacity)
+                throw std::runtime_error("invalid preprocessor growth request");
+            if (job.status == pp::GrowStream) {
+                job.status = pp::Start;
+                job.written = 0;
+                job.diag = {};
+            } else {
+                uint used = job.written + uint(job.status == pp::Done);
+                text.move(bytes, job.base, used);
+                maps.move(bytes, job.base, used);
+                if (live) lexemes.move(tokens, job.streamBase, live);
+            }
+            job.base = bytes;
+            job.capacity = caps[j];
+            job.streamBase = tokens;
+            job.streamCapacity = streamSizes[j];
+        }
+        text.commit();
+        maps.commit();
+        lexemes.commit();
+        return true;
+    }
+
+    // Headers arrive incrementally. Double the source buffers on growth.
+    // If any backing store moves, rebuild it from the immutable host copy.
+    bool upload(id<MTLDevice> device, const SourceStore &store, uint version) {
+        if (loaded == store.files.size()) return false;
+        size_t n = store.raw.size();
+        bool reset = !loaded;
+        // Source descriptors are small. Keep them stable as headers arrive
+        // so loading a new descriptor never invalidates a normalized root.
+        files.reserve(device, pp::MaxFiles);
+        if (raw.capacity < n) {
+            // Leave room for includes instead of immediately doubling the
+            // backing stores on the first #include in a large file.
+            size_t extra = std::min(n / 4, size_t(BatchBytes));
+            size_t bytes = std::min(MaxStoreBytes, std::max(n + extra, raw.capacity * 2));
+            raw.reserve(device, bytes);
+            normalized.reserve(device, bytes);
+            locations.reserve(device, bytes);
+            reset = true;
+        }
+        if (reset) loaded = 0;
+        uint offset = store.files[loaded].base;
+        std::memcpy(raw.data + offset, store.raw.data() + offset, n - offset);
+        // Only newly uploaded sources refer to this dispatch's scratch space.
+        // Already normalized files stay untouched when another header arrives.
+        chunkCount = 0;
+        for (uint i = loaded; i < store.files.size(); ++i) {
+            auto &file = files.data[i];
+            file = store.files[i];
+            file.length = None;
+            file.version = version;
+            file.firstChunk = chunkCount;
+            file.chunkCount = device ? pp::normalChunksFor(file.size) : 0;
+            chunkCount += file.chunkCount;
+        }
+        chunks.reserve(device, std::max(1u, chunkCount));
+        for (; loaded < store.files.size(); ++loaded) {
+            const auto &file = files.data[loaded];
+            for (uint j = 0; j < file.chunkCount; ++j) {
+                auto &b = chunks.data[file.firstChunk + j];
+                b.base = file.base;
+                b.version = version;
+                b.begin = file.base + j * pp::NormSize;
+                b.end = std::min(b.begin + pp::NormSize, file.base + file.size);
+            }
+        }
+        return true;
+    }
+};
+
+class Compiler {
+    id<MTLDevice> device = nil;
+    id<MTLLibrary> library = nil;
+    id<MTLBinaryArchive> archive = nil;
+    id<MTLCommandQueue> queue = nil;
+    id<MTLCommandBuffer> commands = nil;
+    id<MTLComputeCommandEncoder> encoder = nil;
+    NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *pipelines = nil;
+    Arena arena;
+    PreprocessorArena ppArena;
+    LibraryStorage archiveData;
+    FILE *profile = nullptr;
+    bool timing = false;
+    CodeOptions code;
+    size_t allocations = 0;
+
+    id<MTLComputePipelineState> pipeline(NSString *name) {
+        if (!pipelines[name]) {
+            id<MTLFunction> fn = [library newFunctionWithName:name];
+            if (!fn) throw std::runtime_error(std::string("missing Metal function ") + name.UTF8String);
+            NSError *error = nil;
+            id<MTLComputePipelineState> p;
+            if (archive) {
+                MTLComputePipelineDescriptor *d = [MTLComputePipelineDescriptor new];
+                d.computeFunction = fn;
+                d.binaryArchives = @[archive];
+                p = [device newComputePipelineStateWithDescriptor:d
+                                                        options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                                     reflection:nil error:&error];
+            } else p = [device newComputePipelineStateWithFunction:fn error:&error];
+            if (!p) throw failure(name.UTF8String, error);
+            pipelines[name] = p;
+        }
+        return pipelines[name];
+    }
+
+    static uint groupWidth(id<MTLComputePipelineState> p) {
+        return uint(std::min(p.maxTotalThreadsPerThreadgroup, 4 * p.threadExecutionWidth));
+    }
+
+    template<class... Args>
+    void bindBuffers(id<MTLComputePipelineState> p, Buffer<Args> &...args) {
+        if (!encoder) {
+            if (!commands) commands = [queue commandBuffer];
+            encoder = [commands computeCommandEncoder];
+            if (!encoder) throw std::runtime_error("could not encode Metal commands");
+        } else {
+            [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        }
+        [encoder setComputePipelineState:p];
+        NSUInteger index = 0;
+        ([encoder setBuffer:args.metal offset:0 atIndex:index++], ...);
+    }
+
+    template<class F, class... Args>
+    void dispatch(NSString *name, uint count, F cpu, Buffer<Args> &...args) {
+        if (!device) {
+            for (uint i = 0; i < count; ++i) cpu(args.data..., i);
+            return;
+        }
+        auto p = pipeline(name);
+        bindBuffers(p, args...);
+        [encoder dispatchThreads:MTLSizeMake(count, 1, 1) threadsPerThreadgroup:MTLSizeMake(groupWidth(p), 1, 1)];
+    }
+
+    void schedule(Offsets total, uint files, Buffer<uint> &jobs) {
+        Arena &a = arena;
+        uint workers = total.chunk * WorkersPerChunk;
+        uint parsers = std::min(workers, uint(MaxParsers));
+        WorkGrid *grids = a.grids.data;
+        if (!device || !compactJobs(total)) {
+            jobs.data = a.owners.data;
+            jobs.metal = a.owners.metal;
+            for (uint k = 0; k < JobKinds; ++k)
+                grids[k] = WorkGrid{1, 1, 1, device ? workers : files, 0, 1, 0};
+            return;
+        }
+        jobs.metal = a.headers.metal;
+        // Parsing, optimization, lowering and debug mapping share one grid. Respect
+        // the smallest supported threadgroup size among its consumers.
+        uint width = std::min(groupWidth(pipeline(@"parseBodies")), groupWidth(pipeline(@"lowerBodies")));
+        if (code.optimize >= 2) width = std::min(width, groupWidth(pipeline(@"simplifyBodies")));
+        if (code.debug) width = std::min(width, groupWidth(pipeline(@"mapDebugLines")));
+        grids[FunctionJobs] = WorkGrid{1, 1, 1, 0, 0, width, parsers};
+        grids[InitializerJobs] = WorkGrid{1, 1, 1, 0, total.symbol, groupWidth(pipeline(@"initializeObjects")), parsers};
+        grids[SymbolJobs] = WorkGrid{1, 1, 1, 0, 2 * total.symbol, groupWidth(pipeline(@"packObject")), workers};
+        auto p = pipeline(@"scheduleSymbols");
+        bindBuffers(p, a.files, a.owners, a.symbols, a.bodies, jobs, a.grids);
+        [encoder setBufferOffset:total.chunk * sizeof(uint) atIndex:1];
+        [encoder dispatchThreads:MTLSizeMake(total.scheduler, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(groupWidth(p), 1, 1)];
+        // Publish the arguments before the indirect pass begins. Both
+        // encoders belong to one command buffer with tracked hazards.
+        [encoder endEncoding];
+        encoder = nil;
+    }
+
+    template<class F, class... Args>
+    void dispatchJobs(NSString *name, uint kind, F cpu, Buffer<Args> &...args) {
+        Buffer<WorkGrid> &grids = arena.grids;
+        const WorkGrid &grid = grids.data[kind];
+        if (!grid.limit) {
+            dispatch(name, grid.count, cpu, args..., grids);
+            return;
+        }
+        bindBuffers(pipeline(name), args..., grids);
+        [encoder dispatchThreadgroupsWithIndirectBuffer:grids.metal
+                                    indirectBufferOffset:kind * sizeof(WorkGrid)
+                                   threadsPerThreadgroup:MTLSizeMake(grid.width, 1, 1)];
+    }
+
+    double finish() {
+        if (!device) return 0;
+        id<MTLCommandBuffer> pending = commands;
+        endEncoding();
+        [pending commit];
+        [pending waitUntilCompleted];
+        if (pending.status != MTLCommandBufferStatusCompleted)
+            throw failure("Metal command buffer failed", pending.error);
+        return 1000 * (pending.GPUEndTime - pending.GPUStartTime);
+    }
+
+public:
+    explicit Compiler(bool cpu) {
+        if (cpu) return;
+        device = MTLCreateSystemDefaultDevice();
+        if (!device || !device.hasUnifiedMemory)
+            throw std::runtime_error("no unified-memory Metal device visible. Run in a GPU-enabled "
+                                     "session or select --cpu for the reference path");
+        unsigned long size = 0;
+        const auto *bytes = getsectiondata(&_mh_execute_header, "__TEXT", "__metallib", &size);
+        if (!bytes || !size) throw std::runtime_error("missing embedded Metal library");
+        auto data = dispatch_data_create(bytes, size, nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+        NSError *error = nil;
+        library = [device newLibraryWithData:data error:&error];
+        if (!library) throw failure("load Metal library", error);
+        // Explicit archives are strict. A stale or incompatible file should
+        // fail at the first miss instead of silently compiling the pipeline.
+        const char *path = std::getenv("METALC_BINARY_ARCHIVE");
+        if (path && *path) {
+            NSString *file = [[NSFileManager defaultManager]
+                stringWithFileSystemRepresentation:path length:std::strlen(path)];
+            MTLBinaryArchiveDescriptor *d = [MTLBinaryArchiveDescriptor new];
+            d.url = [NSURL fileURLWithPath:file];
+            archive = [device newBinaryArchiveWithDescriptor:d error:&error];
+            if (!archive) throw failure("load Metal binary archive", error);
+        }
+        queue = [device newCommandQueue];
+        if (!queue) throw std::runtime_error("could not create Metal command queue");
+        pipelines = [NSMutableDictionary dictionary];
+    }
+
+    // An exception during setup can leave a partially encoded batch.
+    // Drop it before accepting another request on this queue.
+    void endEncoding() {
+        [encoder endEncoding];
+        encoder = nil;
+        commands = nil;
+    }
+    ~Compiler() { endEncoding(); }
+    void beginRequest(CodeOptions settings, FILE *profileLog, bool includeTimings = false) {
+        endEncoding();
+        profile = profileLog;
+        timing = includeTimings;
+        code = settings;
+        archiveData.reset();
+        allocations = 0;
+    }
+    size_t bufferAllocations() const { return allocations; }
+    size_t pipelineCount() const { return pipelines.count; }
+
+    // The expanded text can hide bugs in inactive branches or discarded
+    // comments. Compare normalized bytes and their physical offsets too.
+    void verifyNormalization(const Compiler &reference, const SourceStore &store) const {
+        auto &a = ppArena;
+        auto &b = reference.ppArena;
+        if (a.loaded != store.files.size() || a.loaded != b.loaded)
+            throw VerificationFailure("Metal/CPU source store mismatch");
+        for (uint i = 0; i < a.loaded; ++i) {
+            auto &f = a.files.data[i], &g = b.files.data[i];
+            auto &source = store.files[i];
+            uint base = source.base;
+            if (f.length != g.length || f.length > source.size ||
+                f.diag.error != g.diag.error || f.diag.pos != g.diag.pos ||
+                std::memcmp(a.normalized.data + base, b.normalized.data + base, f.length + 1) ||
+                std::memcmp(a.locations.data + base, b.locations.data + base, (f.length + 1) * sizeof(uint))) {
+                auto *path = store.inputPath(i);
+                throw VerificationFailure("Metal/CPU normalization mismatch for " +
+                    (path ? path->string() : "synthetic source " + std::to_string(i)));
+            }
+        }
+    }
+
+    void verifyPrefixes(const CompilerInput *sources, uint count) const {
+        for (uint i = 0; i < count; ++i) {
+            auto &file = arena.files.data[i];
+            if (!file.blockCount) continue;
+            auto *bytes = reinterpret_cast<const uchar *>(sources[i].text.data());
+            uint state = Plain, tokens = 0, size = file.unit.size;
+            int depth = 0;
+            for (uint start = 0; start < size; start += ChunkSize) {
+                auto &c = arena.chunks.data[file.base.chunk + start / ChunkSize];
+                if (c.state != state || c.first != tokens || c.depth != depth)
+                    throw VerificationFailure("Metal/CPU lexical prefix mismatch at byte " + std::to_string(start));
+                uint end = std::min(size, start + ChunkSize);
+                for (uint j = start; j < end; ++j) {
+                    uint k = step(state, bytes + j, size - j, file.unit.version);
+                    tokens += k != 0;
+                    depth += int(k == '{') - int(k == '}');
+                }
+                if (c.count != tokens - c.first)
+                    throw VerificationFailure("Metal/CPU chunk count mismatch at byte " + std::to_string(start));
+            }
+            if (tokens != file.unit.tokens) throw VerificationFailure("Metal/CPU file token count mismatch");
+        }
+    }
+
+    // Start a new file store. Repeated passes over it can reuse normalized
+    // headers, but each translation unit always starts with fresh macros.
+    void beginSources(uint plainBytes = 0) {
+        ppArena.plainBytes = device ? plainBytes : 0;
+        ppArena.loaded = 0;
+        ppArena.capacities.clear();
+        ppArena.streamCaps.clear();
+        ppArena.headers.reserve(device, 1);
+        ppArena.headers.data->count = ppArena.headers.data->used = 0;
+        std::fill_n(ppArena.headers.data->slots, pp::HeaderSlots, 0u);
+    }
+
+    std::vector<Prepared> preprocess(SourceStore &store, uint first, uint count, bool useCaches = true) {
+        auto start = Clock::now();
+        uint rounds = 0, resumed = 0, replays = 0;
+        size_t visits = 0, skipped = 0, requests = 0, hits = 0, cached = 0, rescanned = 0, moves = 0;
+        size_t copies = 0, sharedBytes = 0, steps = 0, sharedSteps = 0;
+        size_t guards = 0, guardedSteps = 0;
+        double gpu = 0;
+        auto &p = ppArena;
+        if (device) {
+            // The previous object's bytes have been checked and staged.
+            // Drop scratch's duplicate binding before changing its backing.
+            arena.scratch.metal = nil;
+            p.states.takeMetal(arena.object);
+            p.streams.takeMetal(arena.tokens);
+        }
+        std::vector<Prepared> results(count);
+        // Keep a normal 64-file batch in one dispatch. Subdivide if expanded
+        // text and 32-bit source maps need more than 80 MiB, or a few
+        // unusually large macro expansions need over 24 MiB of tokens.
+        constexpr uint width = 64;
+        p.capacities.resize(store.roots.size());
+        p.streamCaps.resize(store.roots.size(), pp::InitialTokens);
+        for (uint group = 0; group < count;) {
+            uint n = std::min(width, count - group);
+            p.states.reserve(device, n);
+            p.jobs.reserve(device, n);
+            p.active.reserve(device, n);
+            auto *caps = p.capacities.data() + first + group;
+            auto *streams = p.streamCaps.data() + first + group;
+            for (uint j = 0; j < n; ++j) {
+                auto &root = store.files[store.roots[first + group + j]];
+                if (!caps[j]) caps[j] = std::min(uint(MaxSource), std::max(4096u, 2 * root.size));
+            }
+            bool restart = true;
+            uint active = 0, history = 0;
+            bool copying = false;
+            for (;;) {
+                if (restart) {
+                    uint total = 0, tokens = 0;
+                    for (uint j = 0; j < n; ++j) {
+                        uint space = pp::streamSpace(streams[j]);
+                        if (total + caps[j] > MaxSource || tokens + space > p.streamLimit) { n = j; break; }
+                        p.active.data[j] = j;
+                        auto &job = p.jobs.data[j];
+                        job = pp::Job{};
+                        job.root = store.roots[first + group + j];
+                        job.preamble = store.preamble;
+                        job.useCaches = useCaches;
+                        job.guardCache = useCaches && code.guardCache;
+                        if (useCaches && code.shareHeaders && n > 1)
+                            job.rootLimit = uint(store.roots.size()) + uint(store.preamble != None);
+                        job.gnu = code.gnu;
+                        job.version = code.version;
+                        job.plainChar = code.plainChar;
+                        job.standalone = code.standalone;
+                        job.streamBase = tokens;
+                        job.streamCapacity = streams[j];
+                        tokens += space;
+                        job.base = total + j; // one extra byte and map entry per result
+                        job.capacity = caps[j];
+                        total += caps[j];
+                    }
+                    p.output.reserve(device, total + n + p.plainBytes);
+                    p.origins.reserve(device, total + n);
+                    p.streams.reserve(device, tokens);
+                    active = n;
+                    copying = false;
+                    restart = false;
+                }
+                bool added = p.upload(device, store, code.version);
+                if (added) {
+                    if (p.chunkCount)
+                        dispatch(@"summarizeNormalization", p.chunkCount * pp::NormStates,
+                                 summarizeNormalization, p.chunks, p.raw);
+                    dispatch(@"normalizeSources", p.loaded, normalizeSources, p.files,
+                             p.raw, p.normalized, p.locations, p.chunks);
+                    if (p.chunkCount)
+                        dispatch(@"emitNormalization", p.chunkCount, emitNormalization, p.chunks,
+                                 p.raw, p.normalized, p.locations);
+                }
+                if (copying)
+                    dispatch(@"copyPrefixes", active * pp::CopyWidth, copyPrefixes, p.states, p.jobs,
+                             p.active, p.output, p.origins);
+                dispatch(@"preprocessSources", active, preprocessSources, p.files, p.normalized,
+                         p.locations, p.active, p.states, p.jobs, p.output, p.origins, p.headers, p.raw, p.streams);
+                gpu += finish();
+                ++rounds;
+                visits += active;
+                skipped += n - active;
+                uint outputs = 0, enlarged = 0;
+                for (uint k = 0; k < active; ++k) {
+                    uint j = p.active.data[k];
+                    auto &job = p.jobs.data[j];
+                    hits += job.work.headerHits;
+                    steps += job.work.steps;
+                    guards += job.work.guards;
+                    guardedSteps += job.work.guardedSteps;
+                    moves += job.work.tokenMoves;
+                    cached += job.work.cached;
+                    rescanned += job.work.expansions - job.work.cached;
+                    if (job.status == pp::Grow) {
+                        caps[j] = std::min(uint(MaxSource), std::max(caps[j] * 2, job.pending.required));
+                        ++outputs;
+                    } else if (job.status == pp::GrowStream) {
+                        streams[j] = std::min(uint(pp::MaxExpanded), streams[j] * 4);
+                        ++enlarged;
+                    } else if (job.status == pp::Request || job.status == pp::FirstRequest ||
+                               job.status == pp::Probe) {
+                        ++requests;
+                        if (!store.resolve(job, p.normalized.data, p.states.data[j], *p.headers.data)) {
+                            job.status = pp::Failed;
+                            job.diag.error = job.resource ? PPResource : PPNotFound;
+                        }
+                    }
+                }
+                auto next = p.schedule(n, caps, history);
+                if (outputs || enlarged || next.grow) {
+                    // Keep --verify's single-root CPU oracle independent
+                    // of both the replacement cache and output continuation.
+                    restart = !useCaches || !p.grow(device, n, caps, streams);
+                    if (!restart) resumed += outputs;
+                    replays += restart ? n : enlarged;
+                }
+                if (!next.pending) break;
+                active = next.pending;
+                copying = !restart && next.copies;
+                if (copying) {
+                    copies += next.copies;
+                    sharedBytes += next.bytes;
+                    sharedSteps += next.steps;
+                }
+            }
+            for (uint j = 0; j < n; ++j) {
+                const auto &job = p.jobs.data[j];
+                auto &result = results[group + j];
+                result.diag = job.diag;
+                if (job.status == pp::Failed) continue;
+                size_t end = size_t(job.base) + job.written;
+                if (job.status != pp::Done || job.written > job.capacity ||
+                    end >= p.output.capacity || end >= p.origins.capacity || p.output.data[end])
+                    throw std::runtime_error("invalid preprocessor result");
+                auto *text = reinterpret_cast<const char *>(p.output.data + job.base);
+                auto *map = p.origins.data + job.base;
+                // Earlier groups will be overwritten before preprocess returns.
+                // Keep the CPU verifier on its independent copied path.
+                if (device && group + n == count) {
+                    result.shared = CompilerInput{std::string_view(text, job.written), job.base};
+                    result.sharedOrigins = map;
+                } else {
+                    result.saved.assign(text, job.written);
+                    result.savedOrigins.assign(map, map + job.written + 1);
+                }
+                const auto &state = p.states.data[j];
+                if (state.includedCount > store.files.size() + store.probeCount())
+                    throw std::runtime_error("invalid include list");
+                result.included.assign(state.included, state.included + state.includedCount);
+            }
+            group += n;
+        }
+        if (profile) {
+            size_t headers = store.files.size() - store.roots.size() - (store.preamble != None);
+            std::fprintf(profile, "preprocess | %u root%s, %zu header%s, %u round%s",
+                         count, count == 1 ? "" : "s", headers, headers == 1 ? "" : "s",
+                         rounds, rounds == 1 ? "" : "s");
+            if (timing) std::fprintf(profile, " | %.3f ms preprocessing", milliseconds(start));
+            std::fprintf(profile, " | %u output resumes, %u root replays", resumed, replays);
+            std::fprintf(profile, " | %zu root visit%s, %zu skipped | %zu header hit%s, %zu request%s"
+                                  " | %zu cached expansion%s, %zu rescan%s",
+                         visits, visits == 1 ? "" : "s", skipped, hits, hits == 1 ? "" : "s",
+                         requests, requests == 1 ? "" : "s", cached, cached == 1 ? "" : "s",
+                         rescanned, rescanned == 1 ? "" : "s");
+            std::fprintf(profile, " | %zu header %s, %zu reused byte%s",
+                         copies, copies == 1 ? "copy" : "copies", sharedBytes, sharedBytes == 1 ? "" : "s");
+            std::fprintf(profile, " | %zu preprocessing steps, %zu shared steps", steps, sharedSteps);
+            std::fprintf(profile, " | %zu guard skips, %zu guarded steps", guards, guardedSteps);
+            std::fprintf(profile, " | %zu token moves", moves);
+            if (timing && device) std::fprintf(profile, " | %.3f ms GPU", gpu);
+            std::fputc('\n', profile);
+        }
+        return results;
+    }
+
+    bool appendMember(std::string_view name, const Product &product, bool link) {
+        return archiveData.append(device, name, product, allocations, link);
+    }
+    std::string_view memberBytes(size_t i) const { return archiveData.object(i); }
+
+    uint sortNames(bool link) {
+        auto &a = archiveData;
+        if (a.slices.empty()) throw std::runtime_error("no input objects");
+        a.prepare(device, allocations, link);
+        dispatch(@"indexMembers", uint(a.slices.size()), indexMembers, a.members, a.payload, a.names, a.left);
+        dispatch(@"layoutLibrary", 1, layoutLibrary, a.plan, a.members);
+        auto *src = &a.left, *dst = &a.right;
+        uint rounds = 0;
+        for (uint width = 1; width < a.count; width *= 2) {
+            dispatch(@"mergeExports", a.count, mergeExports, a.plan, a.payload, a.names, *src, *dst);
+            std::swap(src, dst);
+            ++rounds;
+        }
+        return rounds;
+    }
+
+    LibraryView buildLibrary() {
+        auto &a = archiveData;
+        uint rounds = sortNames(false);
+        auto *src = rounds & 1 ? &a.right : &a.left;
+        dispatch(@"packLibrary", std::max(a.count, 1u), packLibrary, a.plan, a.members, a.payload,
+                 a.names, *src, a.index);
+        double gpu = finish();
+        const auto &layout = *a.plan.data;
+        if (layout.error || !layout.table || layout.table > a.index.capacity * 4)
+            throw std::runtime_error("invalid archive symbol table");
+        if (profile) {
+            std::fprintf(profile, "archive | %zu member%s, %u export%s, %u merge pass%s, %s index, %zu bytes",
+                         a.slices.size(), a.slices.size() == 1 ? "" : "s", a.count, a.count == 1 ? "" : "s",
+                         rounds, rounds == 1 ? "" : "es", layout.duplicates ? "member-order" : "sorted",
+                         size_t(layout.table) + a.used);
+            if (timing && device) std::fprintf(profile, " | %.3f ms GPU", gpu);
+            std::fputc('\n', profile);
+        }
+        return {{reinterpret_cast<const char *>(a.index.data), layout.table},
+                {reinterpret_cast<const char *>(a.payload.data), a.used}};
+    }
+
+    std::string_view buildRelocatable() {
+        auto &a = archiveData;
+        uint rounds = sortNames(true);
+        auto &order = rounds & 1 ? a.right : a.left;
+        auto &map = rounds & 1 ? a.left : a.right;
+        uint lanes = partial::Width * uint(a.slices.size());
+        if (a.count)
+            dispatch(@"resolveSymbols", a.count, resolveSymbols, a.plan, a.members, a.payload, a.names,
+                     order, a.bindings);
+        dispatch(@"layoutLink", 1, layoutLink, a.linkPlan, a.plan, a.members, a.payload,
+                 a.bindings, a.objects, a.fragments, a.index);
+        if (a.count)
+            dispatch(@"bindSymbols", a.count, bindSymbols, a.linkPlan, a.members, a.payload, a.objects,
+                     a.fragments, a.bindings, a.names, order, map, a.index);
+        dispatch(@"copyObjects", lanes, copyObjects, a.linkPlan, a.members, a.payload, a.objects,
+                 a.fragments, a.index);
+        dispatch(@"relocateObjects", lanes, relocateObjects, a.linkPlan, a.members, a.payload, a.objects,
+                 a.fragments, map, a.index);
+        double gpu = finish();
+        const auto &p = *a.linkPlan.data;
+        if (p.error == partial::TooLarge) return {};
+        if (p.error == partial::SectionConflict)
+            throw std::runtime_error("incompatible section attributes in relocatable link");
+        if (p.error == partial::Duplicate) {
+            const auto &name = a.names.data[p.first];
+            const auto *text = reinterpret_cast<const char *>(a.payload.data);
+            auto member = [&](uint id) {
+                const auto &m = a.slices.at(a.names.data[id].member);
+                return std::string(text + m.offset + library::Header);
+            };
+            throw std::runtime_error("duplicate symbol " + std::string(text + name.text, name.length - 1) +
+                                     " in " + member(p.first) + " and " + member(p.second));
+        }
+        if (p.error || !p.size || p.size > a.index.capacity * 4)
+            throw std::runtime_error("invalid relocatable object layout");
+        if (profile) {
+            std::fprintf(profile, "partial link | %u objects, %u sections, %u locals, %u exports, "
+                         "%u imports, %u relocations, %u bytes", p.members, p.sections, p.locals,
+                         p.exports, p.imports, p.relocations, p.size);
+            if (timing && device) std::fprintf(profile, " | %.3f ms GPU", gpu);
+            std::fputc('\n', profile);
+        }
+        return {reinterpret_cast<const char *>(a.index.data), p.size};
+    }
+
+    std::string_view buildProgram(const std::vector<std::string> &libraries, U64 elfBase) {
+        auto &a = archiveData;
+        auto &p = a.programPlan;
+        auto &map = a.imports;
+        auto &image = a.programImage;
+        auto &sites = a.sites;
+        allocations += p.reserve(device, 1);
+        *p.data = {};
+        p.data->input = *a.linkPlan.data;
+        p.data->elfBase = elfBase;
+        size_t entries = elfBase ? 1 : p.data->input.imports + p.data->input.exports;
+        size_t nodes = elfBase ? 1 : 2 * size_t(p.data->input.exports) + 3;
+        if (device && (nodes * sizeof(exports::Node) > device.maxBufferLength ||
+                       entries * sizeof(program::Import) > device.maxBufferLength))
+            throw std::runtime_error("executable symbols exceed Metal buffer limit");
+        allocations += map.reserve(device, std::max<size_t>(entries, 1));
+        allocations += a.nodes.reserve(device, nodes);
+        SystemImports imports;
+        for (auto &name : libraries) imports.add(*p.data, name);
+        imports.resolve(*p.data, a.index.data, map.data);
+
+        dispatch(@"layoutProgram", 1, layoutProgram, p, a.index, map, a.nodes);
+        double gpu = finish();
+        const auto &plan = *p.data;
+        if (plan.error) throw std::runtime_error(imageError(plan.error));
+        if (!plan.size || plan.size > program::Limit || plan.link > plan.size ||
+            plan.seg[program::Text].size > plan.link)
+            throw std::runtime_error("invalid program size");
+        if (device && plan.size > device.maxBufferLength)
+            throw std::runtime_error("executable exceeds Metal buffer limit");
+        uint words = plan.size / 4;
+        uint slots = elfBase ? 0 : (plan.link - plan.seg[program::Text].size) / 4;
+        allocations += image.reserve(device, words);
+        allocations += sites.reserve(device, std::max(slots, 1u));
+        uint lanes = program::Width * plan.input.sections;
+        dispatch(@"clearProgram", words, clearProgram, p, image, sites);
+        dispatch(@"headerProgram", 1, headerProgram, p, a.index, image);
+        if (!elfBase) dispatch(@"exportProgram", plan.tree.count, exportProgram, p, a.index, a.nodes, image);
+        dispatch(@"copyProgram", lanes, copyProgram, p, a.index, map, image, sites);
+        dispatch(@"relocateProgram", lanes, relocateProgram, p, a.index, map, image, sites);
+        if (plan.pages) dispatch(@"chainProgram", plan.pages, chainProgram, p, image, sites);
+        gpu += finish();
+        if (plan.error || (!elfBase && (!plan.uuid || plan.uuid + 16 > plan.header)))
+            throw std::runtime_error("invalid executable header");
+        if (!elfBase) imageIdentifier(reinterpret_cast<uchar *>(image.data), plan.size, plan.uuid);
+        if (profile) {
+            if (elfBase)
+                std::fprintf(profile, "ELF64 | %u load segments, %u symbols, entry 0x%lx, %u bytes",
+                             plan.segments, program::firstImport(plan), elfBase + plan.entry, plan.size);
+            else
+                std::fprintf(profile, "executable | %u loads, %u imports, %u stubs, %u fixup pages, "
+                             "%u unsigned bytes", plan.libraries, plan.bound, plan.stubs, plan.pages, plan.size);
+            if (timing && device) std::fprintf(profile, " | %.3f ms GPU", gpu);
+            std::fputc('\n', profile);
+        }
+        return {reinterpret_cast<const char *>(image.data), plan.size};
+    }
+
+    double compilePass(Offsets total, uint count, Buffer<uchar> &sourceBuffer, bool large) {
+        Arena &a = arena;
+        Buffer<uint> jobs;
+
+        // Normal batches need only one submission. A large single input
+        // trades an extra wait for much smaller backend buffers.
+        dispatch(@"summarizeChunks", total.chunk, summarizeChunks, a.files, a.owners, sourceBuffer, a.chunks);
+        if (total.block)
+            dispatch(@"summarizeBlocks", total.block * States, summarizeBlocks, a.chunks, a.blocks);
+        dispatch(@"scanChunks", count, scanChunks, a.files, a.chunks, a.blocks);
+        double gpu = large ? finish() : 0;
+        a.reserveBackend(device, total, large);
+        if (total.block)
+            dispatch(@"scanBlocks", total.block, scanBlocks, a.chunks, a.blocks);
+        dispatch(@"lexChunks", total.chunk, lexChunks, a.files, a.owners, sourceBuffer, a.chunks, a.tokens);
+        dispatch(@"layoutTypes", count, layoutTypes, a.files, sourceBuffer, a.tokens, a.records, a.chunks);
+        dispatch(@"resolveAliases", total.chunk, resolveAliases, a.files, a.owners, sourceBuffer, a.chunks,
+                 a.tokens, a.records);
+        dispatch(@"readHeaders", total.chunk, readHeaders, a.files, a.owners, sourceBuffer, a.chunks,
+                 a.tokens, a.headers, a.table, a.records);
+        dispatch(@"indexFunctions", count, indexFunctions, a.files, sourceBuffer, a.chunks, a.tokens,
+                 a.symbols, a.table, a.headers, a.records, a.scratch, a.initials, a.ir);
+        schedule(total, count, jobs);
+        dispatchJobs(@"parseBodies", FunctionJobs, parseBodies, a.files, jobs, sourceBuffer, a.tokens,
+                     a.symbols, a.table, a.scratch, a.ir, a.bodies, a.initials, a.records, a.code, a.trace);
+        if (code.optimize >= 2)
+            dispatchJobs(@"simplifyBodies", FunctionJobs, simplifyBodies, a.files, jobs, a.symbols,
+                         a.ir, a.bodies, a.code);
+        dispatchJobs(@"initializeObjects", InitializerJobs, initializeObjects, a.files, jobs, sourceBuffer, a.tokens,
+                     a.symbols, a.table, a.scratch, a.bodies, a.initials, a.records);
+        dispatch(@"markDefinitions", count, markDefinitions, a.files, a.symbols, a.bodies,
+                 a.initials, a.code, a.object, a.ir, a.trace);
+        dispatchJobs(@"lowerBodies", FunctionJobs, lowerBodies, a.files, jobs, a.symbols, a.bodies,
+                     a.ir, a.code, a.relocs, a.records);
+        if (code.debug)
+            dispatchJobs(@"mapDebugLines", FunctionJobs, mapDebugLines, a.files, jobs, a.symbols, a.bodies,
+                         a.ir, a.tokens, a.trace, a.documents, a.positions);
+        dispatch(@"layoutObject", count, layoutObject, a.files, a.symbols, a.bodies, a.tokens,
+                 a.relocs, a.object, a.initials, a.names, sourceBuffer, a.ir);
+        dispatchJobs(@"packObject", SymbolJobs, packObject, a.files, jobs, sourceBuffer, a.tokens,
+                     a.symbols, a.bodies, a.code, a.relocs, a.object, a.initials, a.trace);
+        return gpu + finish();
+    }
+
+    std::vector<Product> compile(const CompilerInput *sources, uint count, const DebugInputs &debug, size_t first) {
+        auto start = Clock::now();
+        Arena &a = arena;
+        if (!count || count > MaxBatchFiles) throw std::runtime_error("invalid batch size");
+        // Use one binding for the entire batch. Plain files fit in the
+        // reserved tail of the shared buffer. A batch spanning multiple
+        // preprocessing groups can fall back to the compact source buffer.
+        size_t sharedBytes = 0, copyBytes = 0;
+        if (device) {
+            for (uint i = 0; i < count; ++i) {
+                if (sources[i].offset == None) copyBytes += sources[i].size() + 1;
+                else sharedBytes += sources[i].size();
+            }
+        }
+        if (copyBytes > ppArena.plainBytes) sharedBytes = 0;
+        auto *expanded = sharedBytes ? &ppArena.output : nullptr;
+        uint cursor = expanded ? uint(expanded->capacity - ppArena.plainBytes) : 0;
+        // A list of short names can introduce a symbol every two bytes.
+        // Reserve smaller slices for typical Metal inputs. Every insertion
+        // checks its own slice, so even a miss cannot touch another file.
+        // Keep the CPU verifier on independent worst-case allocations.
+        uint slots[MaxBatchFiles];
+        uint conservative = 0;
+        for (uint i = 0; i < count; ++i) {
+            uint n = uint(sources[i].size());
+            uint bound = symbolLimit(n);
+            conservative += bound;
+            auto prior = a.priorSymbols[i];
+            uint estimate = std::max(32 + n / 16, prior.size == n ? prior.count : 0u);
+            slots[i] = device ? std::min(estimate, bound) : bound;
+        }
+        if (device) {
+            // Include lists are copied before preprocess returns. Expanded
+            // text, source maps and the header cache remain separate.
+            a.object.takeMetal(ppArena.states);
+            a.tokens.takeMetal(ppArena.streams);
+            a.symbolPeak = std::max(a.symbolPeak, size_t(conservative));
+            a.tablePeak = std::max(a.tablePeak, size_t(2 * conservative + count));
+        }
+        a.allocations = 0;
+        bool large = count == 1 && sources[0].size() > BatchBytes;
+        auto &sourceBuffer = expanded ? *expanded : a.src;
+        Offsets total = {};
+        double gpu = 0;
+        uint retries = 0, jobs[JobKinds] = {}, scheduled = 0;
+        for (;;) {
+            total = a.prepare(device, sources, count, code, debug, first, expanded, cursor, slots);
+            gpu += compilePass(total, count, sourceBuffer, large);
+            if (profile && device && compactJobs(total)) {
+                // Include work already done on unaffected files when a
+                // dense declaration list triggers another submission.
+                scheduled += total.scheduler;
+                for (uint k = 0; k < JobKinds; ++k) {
+                    const WorkGrid &g = a.grids.data[k];
+                    jobs[k] += g.count;
+                    scheduled += g.groups * g.width * (k == FunctionJobs ? 2 + uint(code.debug) + uint(code.optimize >= 2) : 1);
+                }
+            }
+            bool grow = false;
+            for (uint i = 0; i < count; ++i) {
+                const Unit &u = a.files.data[i].unit;
+                uint bound = symbolLimit(u.size);
+                if (u.diag.error == TooManySymbols && slots[i] < bound) {
+                    slots[i] = bound;
+                    grow = true;
+                } else a.priorSymbols[i] = {u.size, u.symbols};
+            }
+            if (!grow) break;
+            // Retry before exposing diagnostics or views of the output.
+            // The token and declaration passes modify their inputs in
+            // place. Regenerate them from the unchanged source bytes.
+            if (++retries > 1) throw std::runtime_error("inconsistent symbol capacity");
+        }
+        allocations += a.allocations;
+
+        std::vector<Product> results(count);
+        uint tokens = 0, definitions = 0, calls = 0, objectBytes = 0, codeBytes = 0;
+        uint droppedFunctions = 0, droppedObjects = 0, inlinedCalls = 0, tailCalls = 0;
+        uint folds = 0, deadStores = 0;
+        for (uint i = 0; i < count; ++i) {
+            const File &file = a.files.data[i];
+            Unit u = file.unit;
+            results[i].unit = u;
+            if (u.diag.error) continue;
+            if (!u.objectSize || u.objectSize > objectCapacity(u)
+                || u.objectSize > 4 * objectWords(uint(sources[i].size()), u.tokens, u.gnu, u.debugBudget))
+                throw std::runtime_error("invalid object size from compiler");
+            auto *begin = reinterpret_cast<const char *>(a.object.data + file.base.object);
+            results[i].bytes = std::string_view(begin, u.objectSize);
+            tokens += u.tokens;
+            definitions += u.definitions;
+            droppedFunctions += u.droppedFunctions;
+            droppedObjects += u.droppedObjects;
+            inlinedCalls += u.inlinedCalls;
+            tailCalls += u.tailCalls;
+            folds += u.folds;
+            deadStores += u.deadStores;
+            calls += u.calls;
+            objectBytes += u.objectSize;
+            if (profile) {
+                codeBytes += u.textSize;
+                for (uint j = 0; j < u.customCount && j < MaxCustomSections; ++j)
+                    if (file.sections[j].code) codeBytes += file.sections[j].size;
+            }
+        }
+        if (profile) {
+            std::fprintf(profile, "%s | %u file%s, %u bytes, %u tokens, %u function%s, %u call%s, "
+                         "%u object bytes",
+                         device ? device.name.UTF8String : "CPU", count, count == 1 ? "" : "s", total.source - count,
+                         tokens, definitions, definitions == 1 ? "" : "s", calls, calls == 1 ? "" : "s",
+                         objectBytes);
+            if (timing) std::fprintf(profile, " | %.3f ms wall", milliseconds(start));
+            std::fprintf(profile, " | %u buffer allocations, %zu buffer bytes", a.allocations, a.bytes);
+            if (sharedBytes) std::fprintf(profile, " | %zu shared source bytes", sharedBytes);
+            if (a.reused) std::fprintf(profile, " | %zu shared scratch bytes", a.reused);
+            if (device) {
+                size_t shared = std::min(ppArena.states.peakBytes, a.object.peakBytes);
+                if (shared) std::fprintf(profile, " | %zu shared state bytes", shared);
+                size_t stream = std::min(ppArena.streams.peakBytes, a.tokens.peakBytes);
+                if (stream) std::fprintf(profile, " | %zu shared token bytes", stream);
+                size_t saved = (a.symbolPeak - a.symbols.capacity) * (sizeof(Symbol) + sizeof(Body))
+                             + (a.tablePeak - a.table.capacity) * sizeof(uint);
+                std::fprintf(profile, " | %u symbol slots of %u, %zu symbol bytes avoided, symbol retries %u",
+                             total.symbol, conservative, saved, retries);
+            }
+            if (total.block) std::fprintf(profile, " | %u lexical blocks", total.block);
+            if (device && compactJobs(total)) {
+                uint workers = total.chunk * WorkersPerChunk;
+                uint prior = 2 * std::min(workers, uint(MaxParsers)) + (2 + uint(code.debug) + uint(code.optimize >= 2)) * workers;
+                std::fprintf(profile, " | %u parse jobs, %u initializer jobs, %u symbol jobs"
+                             " | %u scheduled threads, %u direct threads",
+                             jobs[FunctionJobs], jobs[InitializerJobs], jobs[SymbolJobs], scheduled, prior * (1 + retries));
+            } else if (device) {
+                std::fprintf(profile, " | direct symbol dispatch, %u threads",
+                             (4 + uint(code.debug) + uint(code.optimize >= 2)) * total.chunk * WorkersPerChunk * (1 + retries));
+            }
+            std::fprintf(profile, " | %u code bytes, inlined %u call%s", codeBytes,
+                         inlinedCalls, inlinedCalls == 1 ? "" : "s");
+            std::fprintf(profile, ", %u tail call%s", tailCalls, tailCalls == 1 ? "" : "s");
+            if (code.optimize >= 2)
+                std::fprintf(profile, " | %u constant folds, %u dead stores", folds, deadStores);
+            std::fprintf(profile, " | removed %u private function%s, %u private object%s",
+                         droppedFunctions, droppedFunctions == 1 ? "" : "s",
+                         droppedObjects, droppedObjects == 1 ? "" : "s");
+            if (timing && device) std::fprintf(profile, " | %.3f ms GPU", gpu);
+            std::fputc('\n', profile);
+        }
+        return results;
+    }
+};
+} // namespace mc

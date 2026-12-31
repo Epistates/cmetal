@@ -1,0 +1,667 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		25DEC54D1D2835081DB1C314 /* main.mm in Sources */ = {isa = PBXBuildFile; fileRef = 196377C2958816ECFEB2FDF4 /* main.mm */; };
+		41EB8C760E6CEFE928482987 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CFF36C0C73E6B5DF9B1C9147 /* Foundation.framework */; };
+		BBB94563B4D19566BEAB8561 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 13E2716FD150060682EB9E1C /* Metal.framework */; };
+		C3B7637B00C4BB8BC5C9C3B5 /* MetalTests.m in Sources */ = {isa = PBXBuildFile; fileRef = D8E0AD7B47702BD4EFB9D881 /* MetalTests.m */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		E99F0866C261510B0D1EBC2C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 571589AED494D63E3438A456 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F95DB93AFCFED2775617B1EE;
+			remoteInfo = metalc;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		0014676554598B5647F5FFEC /* version.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = version.h; sourceTree = "<group>"; };
+		021BCBAEA73B9B826AFFACD8 /* atomic_headers.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = atomic_headers.h; sourceTree = "<group>"; };
+		0513DA5EC62E372FF48E2F0B /* core.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = core.h; sourceTree = "<group>"; };
+		051C69526B002365198A036D /* optimizer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = optimizer.h; sourceTree = "<group>"; };
+		052003C752CE8CAE35A1F706 /* scan.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = scan.c; sourceTree = "<group>"; };
+		0774A8DF857974299DBFB4AA /* program.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = program.h; sourceTree = "<group>"; };
+		09C7A392ACCA62C907A0200A /* dependencies.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = dependencies.h; sourceTree = "<group>"; };
+		0AD5313A0FA50EBB6D3B1E3E /* outputs.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = outputs.h; sourceTree = "<group>"; };
+		13E2716FD150060682EB9E1C /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
+		18BFA134B4C5551041EDC0F3 /* prime.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = prime.c; sourceTree = "<group>"; };
+		196377C2958816ECFEB2FDF4 /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
+		1BF56AF49C578F3FB2B76F49 /* summary.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = summary.c; sourceTree = "<group>"; };
+		1CA4AD4A290E196B9EF32946 /* kernel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = kernel.h; sourceTree = "<group>"; };
+		1E0887C27926F38BE4D52E2F /* guide.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = guide.md; sourceTree = "<group>"; };
+		25C3C72F00666370FA98D78D /* parser.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = parser.h; sourceTree = "<group>"; };
+		2683FA4AE238B4706D7C27D6 /* releasing.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = releasing.md; sourceTree = "<group>"; };
+		27CB1103A062EC3BD2E60319 /* driver.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = driver.h; sourceTree = "<group>"; };
+		2B6F6071F55605BDA6A181EC /* neon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = neon.c; sourceTree = "<group>"; };
+		2E1D250B8C857316FD32E1D9 /* hypervisor.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = hypervisor.plist; sourceTree = "<group>"; };
+		2E65A666999C3D23FF46EEAA /* line_numbers.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = line_numbers.metal; sourceTree = "<group>"; };
+		2EB1473087F29AA25EC21C3C /* floating.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = floating.h; sourceTree = "<group>"; };
+		2FD1C14CF855A043F9955833 /* spectrum.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = spectrum.c; sourceTree = "<group>"; };
+		3041A620A2369133869F5235 /* thread_headers.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = thread_headers.h; sourceTree = "<group>"; };
+		36BACD1202BAC5C1B5341517 /* arm_vectors.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = arm_vectors.h; sourceTree = "<group>"; };
+		3AB8030167DEC17346B13AD8 /* MetalTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MetalTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		3B02383526A41C3478D98EF1 /* elf.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = elf.h; sourceTree = "<group>"; };
+		3FB0DBA59E0C8F60FAD9D1AD /* sources.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = sources.h; sourceTree = "<group>"; };
+		3FE278BF69A98E4FC0A3BC1B /* arm_fields.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = arm_fields.h; sourceTree = "<group>"; };
+		44D50C59765FEDC4CE71EE86 /* lexer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lexer.h; sourceTree = "<group>"; };
+		44F95EC094AC6CB9038F4A94 /* arm64.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = arm64.h; sourceTree = "<group>"; };
+		4B707F03C682AD22A2D36F1E /* metal-tool.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "metal-tool.sh"; sourceTree = "<group>"; };
+		5403F7381565DFB06258F92B /* integer_headers.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = integer_headers.h; sourceTree = "<group>"; };
+		5F4E06E4B767974B741A3CF8 /* demos.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = demos.md; sourceTree = "<group>"; };
+		63F244DE179288400EEF4833 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		646F92285F7FF790027164CA /* options.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = options.h; sourceTree = "<group>"; };
+		653441ADA10A09852C0B1C35 /* library.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = library.h; sourceTree = "<group>"; };
+		65423BC9D9D58E93A0CEF7CE /* tally.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = tally.c; sourceTree = "<group>"; };
+		656419CDB924ED427F700240 /* bytes.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = bytes.c; sourceTree = "<group>"; };
+		65B331EE47187AF035E92068 /* fibonacci.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = fibonacci.c; sourceTree = "<group>"; };
+		6F1A95FE629CDE7AF3C5A369 /* metalc */ = {isa = PBXFileReference; includeInIndex = 0; path = metalc; sourceTree = BUILT_PRODUCTS_DIR; };
+		72896C56BB465CE47A1ED336 /* ports.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = ports.c; sourceTree = "<group>"; };
+		7DE3763AEDB6AB645F414238 /* values.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = values.h; sourceTree = "<group>"; };
+		7EEB17087110682C22911B2F /* export_trie.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = export_trie.h; sourceTree = "<group>"; };
+		86D724EA6393E20FBD86AC8F /* worker.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = worker.h; sourceTree = "<group>"; };
+		876E2A6D8EF88D43C48C6E9A /* build_session.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = build_session.h; sourceTree = "<group>"; };
+		8986946C0D4A8ABA323DBE27 /* run.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = run.c; sourceTree = "<group>"; };
+		8BB9818D6E818EEE4F6FC2B0 /* LICENSE-MIT */ = {isa = PBXFileReference; path = "LICENSE-MIT"; sourceTree = "<group>"; };
+		90A67A2C2C3FAC4F4E3E73D6 /* examples.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = examples.md; sourceTree = "<group>"; };
+		937F4F4898DC26D9A03AE800 /* main.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = main.c; sourceTree = "<group>"; };
+		98F935FBE772ADBBF00A170F /* real_headers.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = real_headers.h; sourceTree = "<group>"; };
+		9E24940C4D41B981CC4A6538 /* source_index.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = source_index.h; sourceTree = "<group>"; };
+		9EA4200E0284296AB248CAA4 /* kernel.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = kernel.c; sourceTree = "<group>"; };
+		9F8CAE2B03C301C12A8B2DC4 /* prime.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = prime.h; sourceTree = "<group>"; };
+		A5451E5AB42B687C1CD4518C /* neon_headers.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = neon_headers.h; sourceTree = "<group>"; };
+		A7B9D1F9E8EA66072AEBF724 /* diagnostics.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = diagnostics.h; sourceTree = "<group>"; };
+		A9C92E87C44FB25C3CAA6EF5 /* dwarf.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = dwarf.h; sourceTree = "<group>"; };
+		B1C9AE696C06CC1C502799EE /* assembler.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = assembler.h; sourceTree = "<group>"; };
+		B341715011F8352393338AB9 /* architecture.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = architecture.md; sourceTree = "<group>"; };
+		B66150E3BBD77F17B8176B83 /* macho.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = macho.h; sourceTree = "<group>"; };
+		B71EE7704C308C24A658BEF6 /* index.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = index.h; sourceTree = "<group>"; };
+		B7554C374DDA4C3ED73CC753 /* check-docs.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "check-docs.py"; sourceTree = "<group>"; };
+		B88FD1CBF2E1761C5C8B8133 /* constants.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = constants.h; sourceTree = "<group>"; };
+		B96D6F290602C58BC39BA713 /* CHANGELOG.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = CHANGELOG.md; sourceTree = "<group>"; };
+		BA05069BC50311DC752CAFD8 /* quote.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = quote.c; sourceTree = "<group>"; };
+		BA988AEDBD6537A6300C9336 /* attributes.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = attributes.h; sourceTree = "<group>"; };
+		BAE382264D7F3105B5E4C59D /* CONTRIBUTING.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = CONTRIBUTING.md; sourceTree = "<group>"; };
+		BC08E345D78C9C5D2CFA4781 /* LICENSE-APACHE */ = {isa = PBXFileReference; path = "LICENSE-APACHE"; sourceTree = "<group>"; };
+		C05321D9D3E7A59FD1464581 /* normalize.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = normalize.h; sourceTree = "<group>"; };
+		C41EE139E3AF1D1FCCCD5FBC /* compiler.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = compiler.metal; sourceTree = "<group>"; };
+		C4BA2A20D07CB0BBB5DC7CDD /* polygon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = polygon.c; sourceTree = "<group>"; };
+		C6DAC370EAD79408A7DB3AE5 /* NOTICE.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = NOTICE.md; sourceTree = "<group>"; };
+		CFF36C0C73E6B5DF9B1C9147 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
+		D017EEA643E23F0263B6A33E /* fetch-upstream.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "fetch-upstream.sh"; sourceTree = "<group>"; };
+		D45209D4DFA0A02A0A702A19 /* partial.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = partial.h; sourceTree = "<group>"; };
+		D5A58CE98D3AAD5435825D4E /* uppercase.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = uppercase.c; sourceTree = "<group>"; };
+		D8E0AD7B47702BD4EFB9D881 /* MetalTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MetalTests.m; sourceTree = "<group>"; };
+		DA6546E0D59BB0F0DA635AED /* main.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = main.c; sourceTree = "<group>"; };
+		DA89A795817E6745A9EF2DE5 /* language.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = language.md; sourceTree = "<group>"; };
+		DE0FBEADAA0A30EA4F2978E5 /* testing.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = testing.md; sourceTree = "<group>"; };
+		DEC636D37725FB15C3CC0CC9 /* neon.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = neon.h; sourceTree = "<group>"; };
+		E0EDBCB7820AE110B8DB0A33 /* darwin_headers.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = darwin_headers.h; sourceTree = "<group>"; };
+		E6E644487F534724B61F9A73 /* inventory.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = inventory.c; sourceTree = "<group>"; };
+		E97C56F276C3E38B069F251F /* Makefile */ = {isa = PBXFileReference; path = Makefile; sourceTree = "<group>"; };
+		E9AD50BE20511072FE124B7B /* system_link.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = system_link.h; sourceTree = "<group>"; };
+		EAA82844E1088086AFF55680 /* line_numbers.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = line_numbers.c; sourceTree = "<group>"; };
+		F0DA87822D2FBDAA9566EB0C /* metal-archive.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "metal-archive.py"; sourceTree = "<group>"; };
+		F5398C27C438E431C51E061F /* system_headers.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = system_headers.h; sourceTree = "<group>"; };
+		F600B801DA0C612BC679A53C /* types.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = types.h; sourceTree = "<group>"; };
+		F97F829954DAAB34021B8949 /* sort.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = sort.c; sourceTree = "<group>"; };
+		FA93716404B5E534B5D2E507 /* tally.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = tally.h; sourceTree = "<group>"; };
+		FB365C5B996A876D2157BCC7 /* pack-source.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "pack-source.py"; sourceTree = "<group>"; };
+		FB583850F2D07414DFCDB65B /* preprocess.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = preprocess.h; sourceTree = "<group>"; };
+		FE8B255B70179155583D7974 /* objects.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = objects.h; sourceTree = "<group>"; };
+		FEFF4E43A867D0C5A4FE1C72 /* records.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = records.h; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		26E226768E63EF50BC3A336A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				41EB8C760E6CEFE928482987 /* Foundation.framework in Frameworks */,
+				BBB94563B4D19566BEAB8561 /* Metal.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0D7CFD500AC0682EA6CD4553 /* examples */ = {
+			isa = PBXGroup;
+			children = (
+				656419CDB924ED427F700240 /* bytes.c */,
+				65B331EE47187AF035E92068 /* fibonacci.c */,
+				E6E644487F534724B61F9A73 /* inventory.c */,
+				2B6F6071F55605BDA6A181EC /* neon.c */,
+				C4BA2A20D07CB0BBB5DC7CDD /* polygon.c */,
+				72896C56BB465CE47A1ED336 /* ports.c */,
+				BA05069BC50311DC752CAFD8 /* quote.c */,
+				F97F829954DAAB34021B8949 /* sort.c */,
+				2FD1C14CF855A043F9955833 /* spectrum.c */,
+				1BF56AF49C578F3FB2B76F49 /* summary.c */,
+				D5A58CE98D3AAD5435825D4E /* uppercase.c */,
+				5844B346B6CBAD0BD549C0DB /* boot */,
+				37BBE28AAF5BD8093E2B52A9 /* metal */,
+				C64C6C554BD91F662BCDB4F1 /* primes */,
+				2165A72D2428637267B1B319 /* tally */,
+			);
+			path = examples;
+			sourceTree = "<group>";
+		};
+		1785304FA4054C1A30F3CD3B /* scripts */ = {
+			isa = PBXGroup;
+			children = (
+				B7554C374DDA4C3ED73CC753 /* check-docs.py */,
+				D017EEA643E23F0263B6A33E /* fetch-upstream.sh */,
+				F0DA87822D2FBDAA9566EB0C /* metal-archive.py */,
+				4B707F03C682AD22A2D36F1E /* metal-tool.sh */,
+				FB365C5B996A876D2157BCC7 /* pack-source.py */,
+			);
+			path = scripts;
+			sourceTree = "<group>";
+		};
+		2165A72D2428637267B1B319 /* tally */ = {
+			isa = PBXGroup;
+			children = (
+				937F4F4898DC26D9A03AE800 /* main.c */,
+				65423BC9D9D58E93A0CEF7CE /* tally.c */,
+				FA93716404B5E534B5D2E507 /* tally.h */,
+			);
+			path = tally;
+			sourceTree = "<group>";
+		};
+		37BBE28AAF5BD8093E2B52A9 /* metal */ = {
+			isa = PBXGroup;
+			children = (
+				EAA82844E1088086AFF55680 /* line_numbers.c */,
+				2E65A666999C3D23FF46EEAA /* line_numbers.metal */,
+			);
+			path = metal;
+			sourceTree = "<group>";
+		};
+		5844B346B6CBAD0BD549C0DB /* boot */ = {
+			isa = PBXGroup;
+			children = (
+				2E1D250B8C857316FD32E1D9 /* hypervisor.plist */,
+				9EA4200E0284296AB248CAA4 /* kernel.c */,
+				1CA4AD4A290E196B9EF32946 /* kernel.h */,
+				8986946C0D4A8ABA323DBE27 /* run.c */,
+				052003C752CE8CAE35A1F706 /* scan.c */,
+			);
+			path = boot;
+			sourceTree = "<group>";
+		};
+		5B8097DF74440344CBB4B2B6 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				CFF36C0C73E6B5DF9B1C9147 /* Foundation.framework */,
+				13E2716FD150060682EB9E1C /* Metal.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		C64C6C554BD91F662BCDB4F1 /* primes */ = {
+			isa = PBXGroup;
+			children = (
+				DA6546E0D59BB0F0DA635AED /* main.c */,
+				18BFA134B4C5551041EDC0F3 /* prime.c */,
+				9F8CAE2B03C301C12A8B2DC4 /* prime.h */,
+			);
+			path = primes;
+			sourceTree = "<group>";
+		};
+		C7DBECBFFCB87C54EC529052 = {
+			isa = PBXGroup;
+			children = (
+				B96D6F290602C58BC39BA713 /* CHANGELOG.md */,
+				BAE382264D7F3105B5E4C59D /* CONTRIBUTING.md */,
+				BC08E345D78C9C5D2CFA4781 /* LICENSE-APACHE */,
+				8BB9818D6E818EEE4F6FC2B0 /* LICENSE-MIT */,
+				E97C56F276C3E38B069F251F /* Makefile */,
+				C6DAC370EAD79408A7DB3AE5 /* NOTICE.md */,
+				63F244DE179288400EEF4833 /* README.md */,
+				EB798CC3CABB83C87EA28CDE /* docs */,
+				0D7CFD500AC0682EA6CD4553 /* examples */,
+				1785304FA4054C1A30F3CD3B /* scripts */,
+				F3FD7F5C150029EA9D111557 /* src */,
+				DF74DBFEB8EA4C50B312D339 /* tests */,
+				5B8097DF74440344CBB4B2B6 /* Frameworks */,
+				D3AE5C240880E85EBE782661 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		D3AE5C240880E85EBE782661 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				6F1A95FE629CDE7AF3C5A369 /* metalc */,
+				3AB8030167DEC17346B13AD8 /* MetalTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		DF74DBFEB8EA4C50B312D339 /* tests */ = {
+			isa = PBXGroup;
+			children = (
+				D8E0AD7B47702BD4EFB9D881 /* MetalTests.m */,
+			);
+			path = tests;
+			sourceTree = "<group>";
+		};
+		EB798CC3CABB83C87EA28CDE /* docs */ = {
+			isa = PBXGroup;
+			children = (
+				B341715011F8352393338AB9 /* architecture.md */,
+				5F4E06E4B767974B741A3CF8 /* demos.md */,
+				90A67A2C2C3FAC4F4E3E73D6 /* examples.md */,
+				1E0887C27926F38BE4D52E2F /* guide.md */,
+				DA89A795817E6745A9EF2DE5 /* language.md */,
+				2683FA4AE238B4706D7C27D6 /* releasing.md */,
+				DE0FBEADAA0A30EA4F2978E5 /* testing.md */,
+			);
+			path = docs;
+			sourceTree = "<group>";
+		};
+		F3FD7F5C150029EA9D111557 /* src */ = {
+			isa = PBXGroup;
+			children = (
+				3FE278BF69A98E4FC0A3BC1B /* arm_fields.h */,
+				36BACD1202BAC5C1B5341517 /* arm_vectors.h */,
+				44F95EC094AC6CB9038F4A94 /* arm64.h */,
+				B1C9AE696C06CC1C502799EE /* assembler.h */,
+				021BCBAEA73B9B826AFFACD8 /* atomic_headers.h */,
+				BA988AEDBD6537A6300C9336 /* attributes.h */,
+				876E2A6D8EF88D43C48C6E9A /* build_session.h */,
+				C41EE139E3AF1D1FCCCD5FBC /* compiler.metal */,
+				B88FD1CBF2E1761C5C8B8133 /* constants.h */,
+				0513DA5EC62E372FF48E2F0B /* core.h */,
+				E0EDBCB7820AE110B8DB0A33 /* darwin_headers.h */,
+				09C7A392ACCA62C907A0200A /* dependencies.h */,
+				A7B9D1F9E8EA66072AEBF724 /* diagnostics.h */,
+				27CB1103A062EC3BD2E60319 /* driver.h */,
+				A9C92E87C44FB25C3CAA6EF5 /* dwarf.h */,
+				3B02383526A41C3478D98EF1 /* elf.h */,
+				7EEB17087110682C22911B2F /* export_trie.h */,
+				2EB1473087F29AA25EC21C3C /* floating.h */,
+				B71EE7704C308C24A658BEF6 /* index.h */,
+				5403F7381565DFB06258F92B /* integer_headers.h */,
+				44D50C59765FEDC4CE71EE86 /* lexer.h */,
+				653441ADA10A09852C0B1C35 /* library.h */,
+				B66150E3BBD77F17B8176B83 /* macho.h */,
+				196377C2958816ECFEB2FDF4 /* main.mm */,
+				A5451E5AB42B687C1CD4518C /* neon_headers.h */,
+				DEC636D37725FB15C3CC0CC9 /* neon.h */,
+				C05321D9D3E7A59FD1464581 /* normalize.h */,
+				FE8B255B70179155583D7974 /* objects.h */,
+				051C69526B002365198A036D /* optimizer.h */,
+				646F92285F7FF790027164CA /* options.h */,
+				0AD5313A0FA50EBB6D3B1E3E /* outputs.h */,
+				25C3C72F00666370FA98D78D /* parser.h */,
+				D45209D4DFA0A02A0A702A19 /* partial.h */,
+				FB583850F2D07414DFCDB65B /* preprocess.h */,
+				0774A8DF857974299DBFB4AA /* program.h */,
+				98F935FBE772ADBBF00A170F /* real_headers.h */,
+				FEFF4E43A867D0C5A4FE1C72 /* records.h */,
+				9E24940C4D41B981CC4A6538 /* source_index.h */,
+				3FB0DBA59E0C8F60FAD9D1AD /* sources.h */,
+				F5398C27C438E431C51E061F /* system_headers.h */,
+				E9AD50BE20511072FE124B7B /* system_link.h */,
+				3041A620A2369133869F5235 /* thread_headers.h */,
+				F600B801DA0C612BC679A53C /* types.h */,
+				7DE3763AEDB6AB645F414238 /* values.h */,
+				0014676554598B5647F5FFEC /* version.h */,
+				86D724EA6393E20FBD86AC8F /* worker.h */,
+			);
+			path = src;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		F7209AC495369C2D06C76887 /* MetalTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7A3911BFC2FF93A029FDBF0C /* Build configuration list for PBXNativeTarget "MetalTests" */;
+			buildPhases = (
+				360D35A3C5862DFF80E4E415 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				19B6AB48D4DABF62F80F1CEC /* PBXTargetDependency */,
+			);
+			name = MetalTests;
+			packageProductDependencies = (
+			);
+			productName = MetalTests;
+			productReference = 3AB8030167DEC17346B13AD8 /* MetalTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		F95DB93AFCFED2775617B1EE /* metalc */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 25B4862FD1FCB07E5BEA12E6 /* Build configuration list for PBXNativeTarget "metalc" */;
+			buildPhases = (
+				9410B0929CE44C084EEE6F20 /* Compile Metal passes */,
+				329D31BF490A50631310E62E /* Sources */,
+				26E226768E63EF50BC3A336A /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = metalc;
+			packageProductDependencies = (
+			);
+			productName = metalc;
+			productReference = 6F1A95FE629CDE7AF3C5A369 /* metalc */;
+			productType = "com.apple.product-type.tool";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		571589AED494D63E3438A456 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 84AE569BB642BA0E61497FD2 /* Build configuration list for PBXProject "metalc" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = C7DBECBFFCB87C54EC529052;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = D3AE5C240880E85EBE782661 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F95DB93AFCFED2775617B1EE /* metalc */,
+				F7209AC495369C2D06C76887 /* MetalTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		9410B0929CE44C084EEE6F20 /* Compile Metal passes */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/src",
+				"$(SRCROOT)/scripts/metal-tool.sh",
+				"$(SRCROOT)/Makefile",
+			);
+			name = "Compile Metal passes";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/compiler.metallib",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\ncd \"$SRCROOT\"\n/usr/bin/make build/compiler.metallib\ncp build/compiler.metallib \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		329D31BF490A50631310E62E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				25DEC54D1D2835081DB1C314 /* main.mm in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		360D35A3C5862DFF80E4E415 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C3B7637B00C4BB8BC5C9C3B5 /* MetalTests.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		19B6AB48D4DABF62F80F1CEC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F95DB93AFCFED2775617B1EE /* metalc */;
+			targetProxy = E99F0866C261510B0D1EBC2C /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		4B595E640645F2C066B34808 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = local.metalc.tests;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		8A002B066414C3B93E87EAC2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COMBINE_HIDPI_IMAGES = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				OTHER_LDFLAGS = "$(inherited) -Wl,-sectcreate,__TEXT,__metallib,\"$(DERIVED_FILE_DIR)/compiler.metallib\"";
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		B586153D4091E86B0FB31588 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COMBINE_HIDPI_IMAGES = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				OTHER_LDFLAGS = "$(inherited) -Wl,-sectcreate,__TEXT,__metallib,\"$(DERIVED_FILE_DIR)/compiler.metallib\"";
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		D53FC62BE4DF1E4062D374BC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		EDC8D430489D50043C285134 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = local.metalc.tests;
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		FBDB462FACF31442F3A13CA2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		25B4862FD1FCB07E5BEA12E6 /* Build configuration list for PBXNativeTarget "metalc" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8A002B066414C3B93E87EAC2 /* Debug */,
+				B586153D4091E86B0FB31588 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		7A3911BFC2FF93A029FDBF0C /* Build configuration list for PBXNativeTarget "MetalTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4B595E640645F2C066B34808 /* Debug */,
+				EDC8D430489D50043C285134 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		84AE569BB642BA0E61497FD2 /* Build configuration list for PBXProject "metalc" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FBDB462FACF31442F3A13CA2 /* Debug */,
+				D53FC62BE4DF1E4062D374BC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 571589AED494D63E3438A456 /* Project object */;
+}
