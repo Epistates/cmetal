@@ -2,7 +2,7 @@
 
 [MetalC](../README.md) · [All guides](../README.md#documentation)
 
-The current candidate is **0.1.0-rc.1**. It targets Apple silicon Macs. The Makefile sets macOS 13 as the deployment target and Metal 3.0 as the shader language. The candidate was exercised on an M4 Max with macOS 27.3.1, Xcode 27.2 and Apple Clang 21.0.0. Other hardware, the oldest deployment target and other Xcode releases need separate validation.
+This checkout identifies itself as **0.2.0-dev**. The previous source release candidate was **0.1.0-rc.1**. It targets Apple silicon Macs. The Makefile sets macOS 13 as the deployment target and Metal 3.0 as the shader language. That candidate was exercised on an M4 Max with macOS 27.3.1, Xcode 27.2 and Apple Clang 21.0.0. Other hardware, the oldest deployment target and other Xcode releases need separate validation.
 
 A release contains source, tests, examples, documentation, both licenses, the Xcode project and a per-file SHA-256 manifest. Compilation takes place on the recipient’s Mac. Device archives, downloaded test corpora, machine-specific build products and signing identities stay outside the package.
 
@@ -14,6 +14,7 @@ Use a fresh checkout. Run the following from its root and record the commands, v
 sw_vers
 xcodebuild -version
 xcrun clang --version
+swift --version
 python3 --version
 make metal-info
 make
@@ -21,14 +22,15 @@ make
 ./build/metalc --help
 make check-docs
 make test test-numeric test-sanitize
+make test-sdk sdk-stats
 make test-offline
 ```
 
-The CPU tests exercise native programs and Clang interoperability. The sanitizer target instruments the host implementation. Offline translation checks every kernel for a fixed GPU family. Run the following on hardware to cover Metal execution, pipeline loading, the C host and the freestanding guest.
+The CPU tests exercise native programs and Clang interoperability. Check [archive preparation](guide.md#precompile-metal-pipelines) and [SDK embedding](sdk.md) from a clean extraction. The SDK builds its local XCFramework on the recipient’s machine. Check that the version string and ABI declarations match the SDK guide. A change to the C ABI requires compatibility review before release. The sanitizer target instruments the host implementation. Offline translation checks every kernel for a fixed GPU family. Run the following on hardware to cover Metal execution, pipeline loading, the C host and the freestanding guest.
 
 ```sh
 make test-metal-archive
-METALC_BINARY_ARCHIVE="$PWD/build/device.metallib" make test-metal-host-metal test-boot-metal bench-stats
+METALC_BINARY_ARCHIVE="$PWD/build/device.metallib" make test-sdk-metal test-metal-host-metal test-boot-metal bench-stats
 ```
 
 The archive requires the [matching GPU and OS](guide.md#precompile-metal-pipelines). The **metalc-archive → My Mac** scheme runs the same checks in Xcode. Confirm that this scheme is still selected after regenerating the project. If the first test times out, follow the [troubleshooting steps](guide.md#troubleshooting). For a run without a precompiled archive, unset `METALC_BINARY_ARCHIVE` and use `make test-metal`. For the guest, ensure hardware virtualization is available. Install `ld.lld` for the additional Clang guest and fetch zlib for the compressed input check.
@@ -66,7 +68,7 @@ Run this block from the repository root. The checksum file contains a relative f
 (
     set -eu
     cd build/release
-    name=metalc-0.1.0-rc.1
+    name=metalc-0.2.0-dev
     shasum -a 256 -c "$name.tar.gz.sha256"
     scratch=$(mktemp -d)
     tar -xzf "$name.tar.gz" -C "$scratch"
@@ -77,7 +79,7 @@ Run this block from the repository root. The checksum file contains a relative f
     ./build/metalc --version
     ./build/metalc --cpu examples/fibonacci.c -o build/fibonacci
     ./build/fibonacci
-    make test
+    make test test-sdk
 )
 ```
 

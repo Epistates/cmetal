@@ -1,0 +1,5 @@
+module CMetalC {
+    header "metalc.h"
+    link "metalc"
+    export *
+}

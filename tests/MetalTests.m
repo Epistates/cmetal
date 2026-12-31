@@ -23,6 +23,27 @@
     XCTAssertEqual(task.terminationStatus, 0, @"%@ failed", name);
 }
 
+- (void)testSDK {
+    // Build the public library and its standalone C and Swift clients. The
+    // archive setting comes from the active scheme, just like the CLI tests.
+    NSString *tests = [@(__FILE__) stringByDeletingLastPathComponent];
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/make"];
+    task.currentDirectoryURL = [NSURL fileURLWithPath:tests.stringByDeletingLastPathComponent isDirectory:YES];
+    task.arguments = @[@"test-sdk", @"sdk-stats", @"METALC_MODE=--verify"];
+    NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+    // The Swift checks use a separate XCTest process and test bundle.
+    [env removeObjectsForKeys:@[@"XCTestConfigurationFilePath", @"XCTestBundlePath", @"XCTestSessionIdentifier"]];
+    task.environment = env;
+    NSError *error = nil;
+    if (![task launchAndReturnError:&error]) {
+        XCTFail(@"Could not run SDK clients: %@", error);
+        return;
+    }
+    [task waitUntilExit];
+    XCTAssertEqual(task.terminationStatus, 0, @"SDK clients failed");
+}
+
 - (void)testWorkCounts {
     for (NSArray<NSString *> *args in @[
         @[@"--stats"],

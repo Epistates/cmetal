@@ -2,7 +2,7 @@
 
 MetalC is an experimental C compiler for Apple silicon inspired by [gpucc](https://github.com/kklemon/gpucc). Metal compute kernels preprocess C, parse declarations and functions, optimize the code and write arm64 Mach-O objects. Programs run on the CPU. The default linker is Apple’s. An optional GPU linker builds native executables and freestanding ELF64 images.
 
-**0.1.0-rc.1** is a source release candidate. Read the [release notes](CHANGELOG.md) and [language limits](docs/language.md#language-boundary) before using it on a new project.
+**0.2.0-dev** is the development version. **0.1.0-rc.1** is the previous source release candidate. Read the [release notes](CHANGELOG.md) and [language limits](docs/language.md#language-boundary) before using it on a new project.
 
 ## Build and run
 
@@ -41,6 +41,28 @@ If the current session cannot see a GPU, use `./build/metalc --cpu examples/fibo
 | `--stats` | Report work counts without timing |
 | `--profile` | Report counts and timings, which depend on system load |
 
+## Embed the compiler
+
+Use the [C ABI or Swift package](docs/sdk.md) to compile source buffers to Mach-O objects and reuse pipelines across calls. Building the CLI, preparing an archive and using the SDK require no Python. Regression and integration tests use Python to drive native executables.
+
+```sh
+make sdk
+make test-sdk
+make sdk-stats
+```
+
+Run `make sdk` before adding the local Swift package to your app. The [Swift client](examples/sdk/profile/main.swift) compares the SDK and CLI. A minimal [C client](examples/sdk/compile.c) links directly to `libmetalc`.
+
+```swift
+import MetalC
+
+let compiler = try Compiler(mode: .cpu)
+let result = try compiler.compile("int square(int x) { return x * x; }", arguments: ["-O2"])
+print(result.object.count)
+```
+
+Use `.verify` to compare the CPU and GPU. To run the SDK checks with precompiled pipelines, use `METALC_BINARY_ARCHIVE="$PWD/build/device.metallib" make test-sdk-metal`.
+
 ## Try the examples
 
 ```sh
@@ -77,6 +99,7 @@ The [integration suite](docs/testing.md#test-real-c-projects) covers gpucc’s r
 | Guide | Contents |
 | --- | --- |
 | [Build and use MetalC](docs/guide.md) | Xcode, command-line options, optimization, debugging, worker mode, linking and Make |
+| [C and Swift SDK](docs/sdk.md) | Embedding, object bytes, session ownership, errors and profiling |
 | [C language support](docs/language.md) | Standards, headers, C23, preprocessing, extensions and limits |
 | [C examples](docs/examples.md) | Types, control flow, data layout, threads, atomics, NEON and assembly |
 | [Metal and Hypervisor demos](docs/demos.md) | Embedded shaders and multi-core arm64 guests |

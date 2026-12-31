@@ -17,7 +17,12 @@ Start with `make test`. On a Mac with a visible GPU, follow with `make test-meta
 | --- | --- |
 | `make test` | Builds the Metal library, runs the shared passes on the CPU, links and executes native code, and compares results with Clang |
 | `make test-metal` | Runs the same suite with Metal and CPU object and diagnostic comparisons |
-| `make test-sanitize` | Runs the CPU suite with AddressSanitizer and UndefinedBehaviorSanitizer |
+| `make test-archive` | Standalone CLI, tool selection, corrupt cache recovery, pipeline validation and cancellation using simulated tools. Included in `make test` |
+| `make test-sdk` | [C and Swift clients](sdk.md) on CPU, ABI, virtual sources, object parity with the CLI, Clang linkage, concurrency and diagnostics |
+| `make test-sdk-metal` | Same clients with Metal and CPU comparison. Xcode's `testSDK` also runs the Swift work-count client |
+| `make sdk-stats` | File and in-memory requests with byte comparisons and no elapsed times. Use `METALC_MODE=--verify` on a GPU |
+| `make profile-sdk` | [Profile](sdk.md#metal-verification-and-profiling) a new and a resident SDK session on a quiet machine |
+| `make test-sanitize` | Runs the CPU suite and C SDK client with AddressSanitizer and UndefinedBehaviorSanitizer. Use `make test-sdk-sanitize` for just the C client |
 | `make test-boot` or `make test-boot-metal` | Links ELF64 images, verifies DWARF, boots C programs with one, two and four virtual CPUs and optionally decompresses data with zlib |
 | `make test-metal-host` | Runs the Foundation checks, builds the sample with the CPU compiler and runs the scan if a GPU is available |
 | `make test-metal-host-metal` | Requires the GPU for both C compilation and execution of the sample’s compute kernels |
@@ -41,6 +46,8 @@ python3 tests/bench.py --stats --files 64 --headers
 For a timing run, pass `--repeat 7 --profile -c`. Each batch runs seven times before the driver writes its final objects. Preprocessing reports root and header counts, rounds and elapsed time separately. The compilation line reports batch totals, compiler wall time, new or enlarged compiler buffers, retained buffer capacity and, on Metal, whole-command GPU time. The allocation count excludes allocations made during preprocessing and ordinary host bookkeeping. When a preprocessing buffer becomes a compiler buffer, its capacity counts toward the compiler total. The driver verifies and stages the final Mach-O bytes directly from the compiler’s object buffer.
 
 ## Stop or repeat a compiler test
+
+The [group driver](../tests/test.py) lists the cases in execution order. The [topic modules](../tests/compiler_cases) share a [worker harness](../tests/compiler_cases/harness.py). To add a regression, put it next to related cases and call it from the matching group.
 
 Press **Ctrl+C** once to stop a running compiler suite. The [test driver](../tests/test.py) stops its worker, removes the test directory and scratch files, prints `MetalC tests interrupted.` and exits with status 130. Make can also print `Error 130` or an interrupt message. This means the run was canceled. Only a completed run establishes a pass.
 

@@ -19,9 +19,10 @@ make test-sanitize
 make check-docs
 ```
 
-- Start in the [architecture guide](docs/architecture.md#data-flow). The host driver is [src/main.mm](src/main.mm). [src/compiler.metal](src/compiler.metal) dispatches the passes implemented in shared headers. Keep the CPU and Metal paths consistent and check bounds before writing compiler buffers.
-- Add a focused regression in [tests/test.py](tests/test.py) or the corresponding integration driver. Compare with Clang when both implementations share code. Include a failing input for diagnostic changes and check whether a previous output survives the failure.
+- Start in the [architecture guide](docs/architecture.md#data-flow). The [CLI](src/main.mm) and [C API](sdk/metalc.mm) share the [host driver](src/commands.h). [src/compiler.metal](src/compiler.metal) dispatches the passes implemented in shared headers. Keep the CPU and Metal paths consistent and check bounds before writing compiler buffers.
+- Add a focused regression in a [topic module](tests/compiler_cases) and register it in the matching group in [tests/test.py](tests/test.py), or update the corresponding integration driver. The [harness](tests/compiler_cases/harness.py) owns the persistent worker and Clang helpers. Compare with Clang when both implementations share code. Include a failing input for diagnostic changes and check whether a previous output survives the failure.
 - Iterate with a group such as `python3 -B tests/test.py --cpu c23`, then repeat with `--verify` on a Metal device. Run `make test-metal` for the full device suite. For changes to kernels, update the [pipeline list](tests/pipelines.mtlp-json) as needed, run `make test-offline`, rebuild any local device archive and run the archive checks.
+- For API work, read the [SDK guide](docs/sdk.md), update [the C client](tests/sdk/client.c) and [Swift tests](tests/sdk/swift/CompilerTests.swift), then run `make test-sdk` and `make test-sdk-metal`. Keep compiler behavior in the shared driver. Use `make sdk` before resolving the local Swift package.
 - For a new source file, keep [project.yml](project.yml) and the checked-in Xcode project in sync. Run `xcodegen generate` from the root with [XcodeGen](https://github.com/yonaskolb/XcodeGen) and review the project diff. XcodeGen is optional for normal builds.
 - Document flags in `--help` and the relevant [guide](README.md#documentation). Update the [changelog](CHANGELOG.md) for user-visible behavior.
 

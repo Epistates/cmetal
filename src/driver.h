@@ -2,8 +2,6 @@
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-#include <mach-o/getsect.h>
-#include <mach-o/ldsyms.h>
 
 #include <algorithm>
 #include <chrono>
@@ -14,6 +12,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "compiler.metal"
@@ -22,6 +21,10 @@
 
 namespace mc {
 using Clock = std::chrono::steady_clock;
+
+// The CLI and SDK each supply their own immutable, embedded Metal library.
+std::string_view compilerLibrary();
+
 static_assert(offsetof(WorkGrid, groups) == 0 &&
               offsetof(WorkGrid, count) == sizeof(MTLDispatchThreadgroupsIndirectArguments));
 static_assert(sizeof(WorkGrid) == 7 * sizeof(uint));
@@ -719,22 +722,20 @@ class Compiler {
     }
 
 public:
-    explicit Compiler(bool cpu) {
+    explicit Compiler(bool cpu, const char *archivePath = nullptr) {
         if (cpu) return;
         device = MTLCreateSystemDefaultDevice();
         if (!device || !device.hasUnifiedMemory)
             throw std::runtime_error("no unified-memory Metal device visible. Run in a GPU-enabled "
                                      "session or select --cpu for the reference path");
-        unsigned long size = 0;
-        const auto *bytes = getsectiondata(&_mh_execute_header, "__TEXT", "__metallib", &size);
-        if (!bytes || !size) throw std::runtime_error("missing embedded Metal library");
-        auto data = dispatch_data_create(bytes, size, nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+        auto bytes = compilerLibrary();
+        auto data = dispatch_data_create(bytes.data(), bytes.size(), nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
         NSError *error = nil;
         library = [device newLibraryWithData:data error:&error];
         if (!library) throw failure("load Metal library", error);
         // Explicit archives are strict. A stale or incompatible file should
         // fail at the first miss instead of silently compiling the pipeline.
-        const char *path = std::getenv("METALC_BINARY_ARCHIVE");
+        const char *path = archivePath ? archivePath : std::getenv("METALC_BINARY_ARCHIVE");
         if (path && *path) {
             NSString *file = [[NSFileManager defaultManager]
                 stringWithFileSystemRepresentation:path length:std::strlen(path)];

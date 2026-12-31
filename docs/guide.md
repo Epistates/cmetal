@@ -62,7 +62,17 @@ METALC_BINARY_ARCHIVE="$PWD/build/device.metallib" make test-metal-host-metal
 
 For the [full compiler regression suite](testing.md#verify-and-measure), run `make test-metal-archive`. For a single Xcode check, select **metalc-archive → My Mac** and run **MetalTests → testMetalAgainstCPUAndClang**. The scheme supplies the archive path.
 
-`make metal-archive` uses `./build/metalc --metal-arch` on macOS 14 or later and the running macOS major version. For a build session without access to a GPU, specify the destination explicitly. The tested M4 Max running macOS 27 uses `make metal-archive METAL_ARCH=applegpu_g16s METAL_OS=27.0`. Check the target Mac's architecture before using those settings on another machine.
+`make metal-archive` runs `./build/metalc --prepare-archive` and writes `build/device.metallib` with metadata in `build/device.json`. The executable embeds its compiler library, pipeline description and [tool selector](../scripts/metal-tool.sh). A copied executable can use this command without the checkout or Python. It still needs Apple's Metal tools. To use a separate directory, run
+
+```sh
+./build/metalc --prepare-archive "build/local GPU/compiler-cache.metallib"
+METALC_BINARY_ARCHIVE="$PWD/build/local GPU/compiler-cache.metallib" \
+  ./build/metalc --verify --stats -c examples/fibonacci.c -o build/fibonacci.o
+```
+
+Choose a dedicated output ending in `.metallib`. The name `device.metallib` keeps its sibling `device.json` for compatibility. Other names append `.json` to the entire path, for example `compiler-cache.metallib.json`. Reuse requires an exact match for the architecture, OS target, toolchain, embedded library, pipeline manifest and archive digest. Translation runs in a private directory. A failed validation leaves the previous pair usable. Ctrl+C stops the translator and exits with status 130.
+
+The default architecture is the value of `./build/metalc --metal-arch` on macOS 14 or later. The default OS target uses the running macOS major version with minor version zero. For a build session without access to a GPU, specify the destination explicitly. The tested M4 Max running macOS 27 uses `make metal-archive METAL_ARCH=applegpu_g16s METAL_OS=27.0`. Check the target Mac's architecture before using those settings on another machine.
 
 The archive must match the embedded Metal library, GPU and OS. With `METALC_BINARY_ARCHIVE` set, a missing file or pipeline fails the compile. Unset it to let Metal build pipelines at runtime. `--cpu` ignores it. The build checks the pipeline list and remembers the inputs in `build/device.json`. Re-run `make metal-archive` after changing the compiler or toolchain.
 
@@ -227,7 +237,7 @@ Without `-install_name`, the library records the final output path exactly as gi
 
 To restrict the public API, compile each source with `-fvisibility=hidden` and put `__attribute__((visibility("default")))` on exported declarations. Hidden definitions remain available to other objects in the same link. The default is `-fvisibility=default`. Use `visibility("hidden")` on individual declarations to narrow it.
 
-Use `-bundle -o plugin.bundle` to link a loadable Mach-O bundle. Add `-bundle_loader path/to/host` if the bundle references functions in that executable. With `-MD` or `-MMD`, the dependency file then includes the host. The [link tests](../tests/test.py) load a bundle through `dlopen`, resolve its entry point and call back into the host.
+Use `-bundle -o plugin.bundle` to link a loadable Mach-O bundle. Add `-bundle_loader path/to/host` if the bundle references functions in that executable. With `-MD` or `-MMD`, the dependency file then includes the host. The [link tests](../tests/compiler_cases/darwin.py) load a bundle through `dlopen`, resolve its entry point and call back into the host.
 
 ### Run code at load and unload
 

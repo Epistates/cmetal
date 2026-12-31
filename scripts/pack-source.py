@@ -30,16 +30,22 @@ def sources():
         path = PurePosixPath(name)
         if (mode not in (b"100644", b"100755") or stage != b"0" or
                 path.is_absolute() or ".." in path.parts or
-                set(path.parts) & {"build", "xcuserdata", "__pycache__", ".git", ".DS_Store"} or
+                set(path.parts) & {"build", ".build", ".swiftpm", "xcuserdata", "__pycache__", ".git", ".DS_Store"} or
                 any(c in name for c in "\r\n\\") or path.name.startswith(".env") or
-                path.suffix.lower() in {".key", ".pem", ".p12", ".pfx", ".pyc", ".o", ".metallib"} or
+                path.suffix.lower() in {".key", ".pem", ".p12", ".pfx", ".pyc", ".o", ".a", ".dylib", ".metallib"} or
                 name == "MANIFEST.sha256" or name != path.as_posix()):
             raise SystemExit(f"Review unexpected release entry {name!r}")
         entries[name] = (oid, int(mode, 8) & 0o777)
     for name in ("Makefile", "src/main.mm", "src/compiler.metal", "src/version.h", "README.md",
                  "CHANGELOG.md", "NOTICE.md", "LICENSE-MIT", "LICENSE-APACHE", "CONTRIBUTING.md",
                  "scripts/check-docs.py", "scripts/pack-source.py", "docs/releasing.md",
-                 "tests/test.py", "project.yml", "metalc.xcodeproj/project.pbxproj"):
+                 "Package.swift", "scripts/pack-sdk.sh", "scripts/metal-tool.sh", "docs/sdk.md",
+                 "src/commands.h", "src/session.h", "src/metal_archive.h", "tests/pipelines.mtlp-json",
+                 "include/metalc.h", "include/module.modulemap", "sdk/library.s", "sdk/metalc.mm",
+                 "sdk/MetalC/Compiler.swift", "tests/sdk/client.c", "tests/sdk/check.sh",
+                 "tests/sdk/swift/CompilerTests.swift", "examples/sdk/compile.c", "examples/sdk/profile/main.swift",
+                 "tests/test.py", "tests/metal_archive.py", "tests/compiler_cases/harness.py",
+                 "project.yml", "metalc.xcodeproj/project.pbxproj"):
         if name not in entries:
             raise SystemExit(f"Missing {name} in Git index")
     # Read the reviewed blobs in one Git process. A concurrent edit to the

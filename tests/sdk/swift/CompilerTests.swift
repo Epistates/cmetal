@@ -1,0 +1,114 @@
+import Foundation
+import MetalC
+import XCTest
+
+final class CompilerTests: XCTestCase {
+    private func compiler() throws -> Compiler {
+        switch ProcessInfo.processInfo.environment["METALC_SDK_MODE"] ?? "--cpu" {
+        case "--cpu": return try Compiler(mode: .cpu)
+        case "--verify": return try Compiler(mode: .verify)
+        case "--metal": return try Compiler(mode: .metal)
+        default: throw CompilerError.invalidArgument("Invalid METALC_SDK_MODE")
+        }
+    }
+
+    func testMemoryAndReuse() throws {
+        XCTAssertEqual(Compiler.abiVersion, 1)
+        let session = try compiler()
+        let source = "#include <stdint.h>\nint32_t answer(void) { return VALUE; }"
+        let args = ["-O2", "-DVALUE=42", "--stats"]
+        let first = try session.compile(source, arguments: args)
+        XCTAssertEqual(first.object.prefix(4), Data([0xcf, 0xfa, 0xed, 0xfe]))
+        XCTAssertTrue(first.diagnostics.contains("object bytes"))
+        XCTAssertGreaterThan(first.bufferAllocations, 0)
+        let second = try session.compile(Data(source.utf8), arguments: args)
+        XCTAssertEqual(first.object, second.object)
+        XCTAssertEqual(first.pipelineCount, second.pipelineCount)
+        XCTAssertEqual(second.bufferAllocations, 0)
+        let mode = ProcessInfo.processInfo.environment["METALC_SDK_MODE"] ?? "--cpu"
+        XCTAssertEqual(first.pipelineCount == 0, mode == "--cpu")
+        print("MetalC Swift \(mode) | \(second.pipelineCount) pipelines | \(second.bufferAllocations) new buffers")
+    }
+
+    func testVirtualRootAndFileDriver() throws {
+        let session = try compiler()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("source λ.c")
+        let output = dir.appendingPathComponent("result.o")
+        let header = dir.appendingPathComponent("answer.h")
+        try Data("#define VALUE 42\n".utf8).write(to: header)
+        let source = """
+            #ifndef INCLUDED
+            #define INCLUDED
+            #if !__has_include("source λ.c")
+            #error missing virtual input
+            #endif
+            #include "source λ.c"
+            int answer(void) { return VALUE; }
+            #else
+            #include "answer.h"
+            #endif
+            """
+        let args = ["-O2", "-g", "-std=c23"]
+        let virtual = try session.compile(source, filename: path.path, arguments: args)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
+        try Data("#error stale root\n".utf8).write(to: path)
+        let shadow = try session.compile(source, filename: path.path, arguments: args)
+        XCTAssertEqual(virtual.object, shadow.object)
+        try Data(source.utf8).write(to: path)
+        let written = try session.run(args + ["-c", path.path, "-o", output.path])
+        XCTAssertTrue(written.object.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: output), virtual.object)
+        let expanded = try session.run(["-E", path.path])
+        XCTAssertTrue(String(decoding: expanded.standardOutput, as: UTF8.self).contains("42"))
+        let library = dir.appendingPathComponent("libanswer.a")
+        _ = try session.run(["--emit-archive", library.path, path.path])
+        XCTAssertEqual(try Data(contentsOf: library).prefix(8), Data("!<arch>\n".utf8))
+    }
+
+    func testFailureAndRecovery() throws {
+        let session = try compiler()
+        XCTAssertThrowsError(try session.compile("int x = ;", filename: "broken.c")) { error in
+            guard case CompilerError.failed(let result) = error else { return XCTFail("\(error)") }
+            XCTAssertNotEqual(result.status, 0)
+            XCTAssertTrue(result.diagnostics.contains("broken.c"))
+            XCTAssertTrue(result.object.isEmpty)
+        }
+        XCTAssertThrowsError(try session.run(["--worker"]))
+        XCTAssertThrowsError(try session.compile("int a;", arguments: ["-MD"]))
+        XCTAssertThrowsError(try session.compile("int a;", filename: "a\0.c"))
+        XCTAssertThrowsError(try session.run(["--version\0bad"]))
+        XCTAssertThrowsError(try Compiler(mode: .cpu, archive: .file("a\0b")))
+        let version = try session.run(["--version"])
+        XCTAssertTrue(String(decoding: version.standardOutput, as: UTF8.self).contains(Compiler.version))
+        XCTAssertTrue(version.standardError.isEmpty)
+        let object = try session.compile("int valid;").object
+        XCTAssertFalse(object.isEmpty)
+    }
+
+    func testSessionLifetimeAndIsolation() throws {
+        let source = "int f(void) { return 7; }"
+        func makeObject() throws -> Data {
+            let compiler = try Compiler(mode: .cpu, archive: .disabled)
+            return try compiler.compile(source).object
+        }
+        let bytes = try makeObject()
+        let session = try compiler()
+        XCTAssertEqual(try session.compile(source).object, bytes)
+        let env = ProcessInfo.processInfo.environment
+        if env["METALC_SDK_MODE"] == "--verify" {
+            // Exercise the production Metal-only path with a session-local
+            // setting, independently of the verifier's environment default.
+            let archive = env["METALC_BINARY_ARCHIVE"].flatMap { $0.isEmpty ? nil : Compiler.Archive.file($0) }
+            let metal = try Compiler(mode: .metal, archive: archive ?? .disabled)
+            let result = try metal.compile(source)
+            XCTAssertEqual(result.object, bytes)
+            XCTAssertGreaterThan(result.pipelineCount, 0)
+            XCTAssertEqual(ProcessInfo.processInfo.environment["METALC_BINARY_ARCHIVE"], env["METALC_BINARY_ARCHIVE"])
+        }
+        let other = try Compiler(mode: .cpu, archive: .file("ignored-on-cpu.metallib"))
+        XCTAssertEqual(try other.compile(source).object, bytes)
+    }
+}

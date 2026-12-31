@@ -1,4 +1,6 @@
 /build/
+/.build/
+/.swiftpm/
 /a.out
 *.o
 *.dSYM/

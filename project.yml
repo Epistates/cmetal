@@ -5,7 +5,10 @@ options:
 fileGroups:
   - docs
   - examples
+  - include
+  - sdk
   - scripts
+  - Package.swift
   - Makefile
   - README.md
   - CHANGELOG.md
@@ -27,7 +30,7 @@ targets:
         ARCHS: arm64
         CLANG_CXX_LANGUAGE_STANDARD: c++17
         CLANG_ENABLE_OBJC_ARC: YES
-        OTHER_LDFLAGS: '$(inherited) -Wl,-sectcreate,__TEXT,__metallib,"$(DERIVED_FILE_DIR)/compiler.metallib"'
+        OTHER_LDFLAGS: '$(inherited) -Wl,-sectcreate,__TEXT,__metallib,"$(DERIVED_FILE_DIR)/compiler.metallib" -Wl,-sectcreate,__TEXT,__mcpipelines,"$(SRCROOT)/tests/pipelines.mtlp-json" -Wl,-sectcreate,__TEXT,__mctools,"$(SRCROOT)/scripts/metal-tool.sh"'
     dependencies:
       - sdk: Foundation.framework
       - sdk: Metal.framework
@@ -41,6 +44,7 @@ targets:
         inputFiles:
           - $(SRCROOT)/src
           - $(SRCROOT)/scripts/metal-tool.sh
+          - $(SRCROOT)/tests/pipelines.mtlp-json
           - $(SRCROOT)/Makefile
         outputFiles:
           - $(DERIVED_FILE_DIR)/compiler.metallib

@@ -68,6 +68,8 @@ struct Prepared {
 // The host performs file I/O only for includes requested by an active GPU branch.
 class SourceStore {
     std::map<fs::path, uint> ids, probes;
+    fs::path virtualPath;
+    uint virtualRoot = None;
     struct CheckedFile { fs::path path; bool system; uint loaded; };
     std::vector<CheckedFile> checked;
     std::map<std::pair<fs::path, bool>, uint> quoteContexts;
@@ -242,9 +244,12 @@ public:
         if (!defines.empty()) preamble = append("<command-line>", defines);
     }
 
-    void addRoot(const fs::path &path, const std::string &source) {
+    void addRoot(const fs::path &path, const std::string &source, bool memory = false) {
         uint id = append(path, source);
-        ids.emplace(fs::canonical(path), id);
+        if (memory) {
+            virtualRoot = id;
+            virtualPath = fs::absolute(path).lexically_normal();
+        } else ids.emplace(fs::canonical(path), id);
         roots.push_back(id);
     }
 
@@ -259,7 +264,7 @@ public:
 
     const fs::path *inputPath(size_t id) const {
         if (id >= pp::MaxFiles) return &checked.at(id - pp::MaxFiles).path;
-        if (id == preamble) return nullptr;
+        if (id == preamble || id == virtualRoot) return nullptr;
         for (const auto &header : builtins)
             if (id == header.id) return nullptr;
         return &paths.at(id);
@@ -318,6 +323,12 @@ public:
             auto dir = !pos ? paths[job.parent].parent_path() :
                 isSystem ? systemDirs[pos - dirs.size() - 1] : dirs[pos - 1];
             auto path = dir / name;
+            // The caller's buffer shadows a disk file with the same spelling,
+            // including self-includes and __has_include in a virtual directory.
+            if (virtualRoot != None && fs::absolute(path).lexically_normal() == virtualPath) {
+                if (probe) return resolved(1, job.resource ? uint(files[virtualRoot].size != 0) : pos);
+                return resolved(virtualRoot, pos);
+            }
             std::error_code error;
             if (!fs::is_regular_file(path, error)) continue;
             auto key = fs::canonical(path);

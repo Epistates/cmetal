@@ -171,7 +171,7 @@ struct Options {
             if (filesOnly) { addFile(arg); continue; }
             if (arg == "--") { filesOnly = true; continue; }
             if (resident && (arg == "--worker" || arg == "--cpu" || arg == "--verify"))
-                throw std::runtime_error("select the execution mode when starting the worker");
+                throw std::runtime_error("select the execution mode when creating the compiler session");
             auto value = [&](size_t prefix = std::string::npos) -> std::string {
                 if (arg.size() > prefix) return arg.substr(prefix);
                 if (++i == argc || !*argv[i]) throw std::runtime_error("missing argument for " + arg);
