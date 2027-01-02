@@ -65,12 +65,15 @@ build/sdk.o: sdk/cmetal.mm include/cmetal.h $(HEADERS) Makefile | build
 build/shaders.o: sdk/library.s build/compiler.metallib Makefile
 	xcrun clang -arch arm64 -mmacosx-version-min=13.0 -c $< -o $@
 
-build/libcmetal.dylib: build/sdk.o build/shaders.o
+SDK_OBJECTS = build/sdk.o build/shaders.o
+SDK_ARCHIVE = xcrun libtool -static -D
+
+build/libcmetal.dylib: $(SDK_OBJECTS)
 	$(CXX) -arch arm64 -mmacosx-version-min=13.0 -dynamiclib -framework Metal -framework Foundation \
 	    -install_name @rpath/libcmetal.dylib -compatibility_version 1.0 -current_version 1.0 $^ -o $@
 
-build/libcmetal.a: build/sdk.o build/shaders.o
-	xcrun libtool -static -o $@ $^
+build/libcmetal.a: $(SDK_OBJECTS)
+	$(SDK_ARCHIVE) -o $@ $^
 
 build/CMetalCore.xcframework/Info.plist: build/libcmetal.a include/cmetal.h include/module.modulemap scripts/pack-sdk.sh
 	/bin/sh scripts/pack-sdk.sh
@@ -111,7 +114,15 @@ $(XCTEST_BUNDLE)/Contents/MacOS/CMetalTests: tests/sdk/swift/CompilerTests.swift
 test-sdk-swift: $(XCTEST_BUNDLE)/Contents/MacOS/CMetalTests
 	CMETAL_SDK_MODE=$(SDK_MODE) xcrun xctest $(XCTEST_BUNDLE)
 
+# Repack the same objects with other timestamps and check the shipped slice.
 test-sdk: test-sdk-c test-sdk-swift
+	@set -eu; tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/cmetal-repack.XXXXXX"); \
+	    trap 'rm -rf "$$tmp"' EXIT; \
+	    cp $(SDK_OBJECTS) "$$tmp/"; touch -t 200001010000 "$$tmp"/*.o; \
+	    (cd "$$tmp" && $(SDK_ARCHIVE) -o copy.a $(notdir $(SDK_OBJECTS))); \
+	    cmp "$$tmp/copy.a" build/libcmetal.a; \
+	    cmp build/libcmetal.a $(SDK_SLICE)/libcmetal.a; \
+	    echo "ok   deterministic static SDK archive and XCFramework slice"
 
 test-sdk-metal: SDK_MODE = --verify
 test-sdk-metal: test-sdk

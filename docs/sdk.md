@@ -23,6 +23,8 @@ make test-sdk
 
 Run `make sdk` before opening the Swift package, and again after changing the native sources or shaders. The local binary target is generated from this checkout. A fresh remote SwiftPM checkout by itself has no binary target. Use a **local package dependency** pointing at the prepared directory. The SDK build uses local Xcode tools without Python, network access or third-party packages. The Make targets compile the Swift clients against the generated XCFramework with `swiftc` and run the test bundle with `xcrun xctest`. They work independently of SwiftPM. To exercise package resolution after `make sdk`, use `swift test` or the local dependency described below.
 
+The static archive uses deterministic metadata. Given identical `sdk.o` and `shaders.o` bytes, file timestamps and owner IDs do not affect `libcmetal.a`. `make test-sdk` repacks copies with different timestamps and compares the archive with the library inside the XCFramework. Compiler and shader toolchain versions can still change the objects.
+
 ## Swift
 
 In Xcode, add the prepared CMetal directory as a local package and select the `CMetal` product. For a Swift package alongside a directory named `cmetal`, add `.package(path: "../cmetal")` to the package dependencies and `.product(name: "CMetal", package: "cmetal")` to the target dependencies. Set the consuming package's macOS platform to at least `.v13`.
