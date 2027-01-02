@@ -586,6 +586,68 @@ def c23_constexpr():
     print("ok   C23 scalar constexpr types, scopes, constant expressions, storage and exact conversions")
 
 
+def c23_constexpr_aggregates():
+    unit = source("tree.c", """
+        #include <stddef.h>
+        #include <stdint.h>
+        constexpr int count = 3;
+        enum { A = 2 };
+        struct Pt { long x; unsigned char y; };
+        struct Box { struct Pt lo, hi; int *link; double scale; };
+        struct Flags { int small:4; unsigned part:3; };
+        constexpr struct Box bounds = { .lo = { -1, 3 }, .hi = { 1LL<<40, count+2 },
+                                        .link = nullptr, .scale = 0.125 };
+        constexpr int sizes[count] = { 3, A, 9 };
+        constexpr int matrix[][2] = { { 1, 2 }, [2] = { 9, 10 } };
+        constexpr char word[] = "tree";
+        static const long *edge = &bounds.hi.x;
+        static const int *middle = &sizes[1];
+        int main(void) {
+            constexpr int scale = count + 4;
+            constexpr struct Box local = { .lo.y = scale + 1, .hi = { 8, 16 }, .scale = 0.25 };
+            static constexpr struct Flags flags = { -8, scale };
+            constexpr struct Pt points[] = { { 5, 6 }, [2] = { -1, 255 } };
+            constexpr long long offsets[3] = { [1] = -2, 1LL << 48 };
+            constexpr int more[3] = {};
+            constexpr char value[6] = { "tree" };
+            const struct Pt *p = &points[2];
+            const struct Box *b = &local;
+            if (bounds.lo.x != -1 || *edge != 1LL << 40 || bounds.hi.y != 5 || *middle != A) return 1;
+            if (bounds.link || bounds.scale != 0.125 || b->lo.y != 8 || b->hi.x != 8 || b->link) return 2;
+            if (local.scale != 0.25 || flags.small != -8 || flags.part != 7) return 3;
+            if (points[1].x || p->x != -1 || p->y != 255 || sizeof points != 3*sizeof *p) return 4;
+            if (offsets[0] || offsets[1] != -2 || offsets[2] != 1LL << 48 || more[1]) return 5;
+            if (sizeof matrix != 6*sizeof(int) || matrix[1][1] || matrix[2][1] != 10) return 6;
+            if (sizeof word != 5 || word[3] != 'e' || value[4] || value[5]) return 7;
+            if (!_Generic(&local, const struct Box *: 1, default: 0)) return 8;
+            return 0;
+        }
+    """)
+    for tool in (CLANG + ["-O2"], CC + ["-O0"], CC + ["-O3", "-fuse-ld=metal"]):
+        run(*tool, "-std=c23", unit, "-o", "tree")
+        run("./tree")
+    for code in (
+        "int n; constexpr int v[2]={1,n};",
+        "int n; constexpr int *v[2]={0,&n};",
+        "int f(int n){constexpr int v[]={n}; return v[0];}",
+        "int f(int n){constexpr int v[n]={}; return v[0];}",
+        "typedef unsigned char T; constexpr T t[2]={1,256};",
+        "constexpr float v[]={0.1};",
+        r'constexpr unsigned char v[]="ok" "\xff";',
+        r'int f(){constexpr signed char v[]=u8"\xff";return v[0];}',
+        "constexpr int v[]={1,2}; int f(){return ++v[1];}",
+        "struct P { int a; }; constexpr struct P x={1}; void f(){x.a=1;}",
+        "struct S { volatile int x; }; struct P { struct S a; }; constexpr struct P p={};",
+        "struct S { _Atomic int x; }; constexpr struct S s={};",
+        "struct S { int *restrict x; }; constexpr struct S s={};",
+        "struct S { unsigned char x; }; int f(){constexpr struct S s={-1};return s.x;}",
+    ):
+        path = source("invalid.c", code)
+        run(*CLANG, "-std=c23", "-c", path, fails=True)
+        run(*CC, "-std=c23", "-c", path, fails=True)
+    print("ok   C23 constexpr arrays and records, nested designators, exact values and recursive qualifications")
+
+
 def c23_diagnostics():
     for code in (
         "const auto a=3; int main(){a=4;}", "int f(){const auto s=\"a\"; s=\"b\";return 0;}",

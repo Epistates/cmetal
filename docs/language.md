@@ -73,6 +73,7 @@ int main() {
 ```
 
 - Declare a scalar constant with `constexpr int n = 8;` or `constexpr auto n = 8;`. Its value is available in bounds, enum values, case labels and static assertions. The object is const qualified and can have an address. File scope gives it internal linkage. Block scope gives it automatic storage unless you add `static`. Use an exactly representable arithmetic initializer or a null pointer. Use a separate declaration for each pointer.
+- Use `constexpr` with arrays and previously defined record types. Brace lists, nested designators and character arrays use the same initialization rules as other objects. Each explicit scalar and each string code unit must have an exactly representable constant value. Atomic, volatile and restrict qualified subobjects are excluded, even if omitted from the list. Access elements and fields at runtime.
 - Infer the type of one initialized name with `auto`, including file-scope, static and qualified declarations. Use `typeof` to retain qualifiers or `typeof_unqual` to remove top-level qualifiers.
 - Use `bool`, `true`, `false`, `static_assert`, `alignas`, `alignof`, `thread_local` and `nullptr` directly. The type of `nullptr` is distinct from `void *`. Include `<stddef.h>` for `nullptr_t`.
 - A declaration like `int f()` specifies zero arguments. A variadic function may use `(...)` alone. Call `va_start(ap)` with just the list or use the earlier two-argument form.
@@ -90,7 +91,7 @@ A quoted resource name searches the source file's directory followed by each `--
 
 In a conditional, compare `__has_embed("data.bin")` with `__STDC_EMBED_FOUND__`, `__STDC_EMBED_EMPTY__` or `__STDC_EMBED_NOT_FOUND__`. Successful disk probes and embedded files become Make dependencies. The 16 MiB source limit applies to both the input resource and the expanded C text. A static array also shares the 1 MiB limit for initialized data.
 
-Run `python3 tests/test.py --verify c23` or Xcode’s `testC23` for [cross-compiler calls](../tests/c23.c), macros, resources, bit operations and diagnostics. The C23 subset still omits `_BitInt`, aggregate and complex `constexpr` objects, `[[unsequenced]]` and `[[reproducible]]`.
+Run `python3 tests/test.py --verify c23` or Xcode’s `testC23` for [cross-compiler calls](../tests/c23.c), macros, resources, bit operations and diagnostics. The C23 subset still omits `_BitInt`, complex `constexpr` objects and constant folding through aggregate members, `[[unsequenced]]` and `[[reproducible]]`.
 
 ## GNU extensions and built-ins
 

@@ -765,7 +765,7 @@ MC_NOINLINE inline Diagnostic layoutFields(DEV Records *r, DEV const uchar *src,
                         tag.flexible = 1;
                     }
                     alignment = inner.alignment;
-                    tag.hasConst |= inner.hasConst;
+                    tag.memberQualifiers |= inner.memberQualifiers;
                 }
                 if (!validAlignment(attrs.alignment, alignment)) return issue(ts[name], BadAlignment);
                 uint atomicAlign = isAtomic(leaf) ? alignment :
@@ -797,7 +797,8 @@ MC_NOINLINE inline Diagnostic layoutFields(DEV Records *r, DEV const uchar *src,
                     if (!tag.isUnion) components += n;
                     else if (n > components) components = n;
                 }
-                if (isConst(member)) tag.hasConst = 1;
+                tag.memberQualifiers |= qualifiers(member);
+                if (isAtomic(leafType(r, member))) tag.memberQualifiers |= AtomicQual;
                 if (alignment > tag.alignment) tag.alignment = alignment;
                 // Keep real subobjects contiguous for positional initialization
                 // and union changes. Splice just the names for lookup.
@@ -1282,17 +1283,50 @@ MC_NOINLINE inline Diagnostic defineConstant(DEV Records *r, DEV const uchar *sr
         type = readBase(r, ts, i, extent);
         stars = ts[i].kind == '*';
         type = pointers(r, ts, i, type, extent);
-        if (type == None || isVoid(type) || isVolatile(type) || (qualifiers(type) & RestrictQual) ||
-            extent || indirectValue(type) || incompleteEnum(type) || shortVector(type)) return issue(ts[at], BadConstexpr);
+        if (type == None || extent == DeferredBound || !typeSize(r, type) || variableRows(r, type))
+            return issue(ts[at], BadConstexpr);
+        uint leaf = leafType(r, type);
+        if (isVolatile(leaf) || (qualifiers(leaf) & RestrictQual) || complexType(leaf) || shortVector(leaf))
+            return issue(ts[at], BadConstexpr);
+        if (record(leaf)) {
+            Record tag = recordTag(r, tagIndex(leaf));
+            if (tag.flexible || (tag.memberQualifiers & (VolatileQual | AtomicQual | RestrictQual)))
+                return issue(ts[at], BadConstexpr);
+        }
     }
     uint first = i;
     for (;;) {
-        if (ts[i].kind != Ident || ts[i + 1].kind != '=') return issue(ts[i], BadConstexpr);
-        uint name = i++, init = i++;
+        if (ts[i].kind != Ident) return issue(ts[i], BadConstexpr);
+        uint name = i++;
+        bool array = ts[i].kind == '[';
+        // A constexpr object cannot have a variably modified type. Check
+        // every explicit bound before publishing the new name.
+        while (ts[i].kind == '[') {
+            ++i;
+            if (inferred) return issue(ts[i], BadConstexpr);
+            if (i == name + 2 && ts[i].kind == ']') { ++i; continue; }
+            uint bound = 0;
+            Diagnostic d = typeConstant(r, src, ts, i, bound, true);
+            if (d.error) return d;
+        }
+        if (ts[i].kind != '=') return issue(ts[i], BadConstexpr);
+        uint init = i++;
         uint stop = initializerEnd(ts, i);
         if (stop == None || stop == i || ts[stop].kind == '}') return issue(ts[init], BadConstexpr);
         bool braces = ts[i].kind == '{';
         if ((inferred && braces) || ((inferred || stars) && ts[stop].kind == ',')) return issue(ts[at], BadConstexpr);
+        if (!inferred && (array || extent || record(type))) {
+            if (!braces && !((array || extent) && stringInit(type, ts[i]))) return issue(ts[i], BadConstexpr);
+            // The ordinary initializer cursor knows the exact destination
+            // of each nested scalar, including after a designator.
+            Diagnostic d = addAlias(r, src, ts, name, ConstantObject, init, end);
+            if (d.error) return d;
+            ts[init].value = ConstantObject;
+            skip = init + 1;
+            if (ts[stop].kind != ',') break;
+            i = stop + 1;
+            continue;
+        }
         uint limit = stop;
         if (braces) {
             if (ts[--limit].kind != '}') return issue(ts[i], BadConstexpr);

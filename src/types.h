@@ -64,7 +64,7 @@ enum : uint { Vector64Class = 28, Vector128Class = 29 };
 inline uint fpShift(uint fp) { return fp == Vector128Class ? 4 : widthShift(fp); }
 
 struct Record {
-    uint name, first, count, bytes, alignment, hasConst;
+    uint name, first, count, bytes, alignment, memberQualifiers;
     uint fp = 0; // scalar or short-vector class of a homogeneous aggregate
     uint isUnion = 0, end = None;
     uint firstVisible = None, lastVisible = None;
@@ -493,6 +493,7 @@ inline void bindName(DEV const Records *r, DEV const uchar *src, DEV Token *ts, 
         ts[at].numberType = a.extent;
         if (ordered) ts[at].kind = EnumUse;
     } else if (a.type == ConstantObject) {
+        if (!ts[a.extent].numberType) return; // aggregate or unfinished definition
         // Keep the name available as an ordinary lvalue, e.g. &object.
         // Preserve uses folded before the owning body was parsed.
         if (ordered || !ts[at].numberType)
@@ -513,6 +514,9 @@ inline ConstValue enumLiteral(DEV const Records *r, DEV const Token *ts, Token u
     return ConstValue{use.numberType, name.high, name.numberType, 0, 0, 0};
 }
 
+inline bool constantAggregate(Token t) {
+    return t.kind == '=' && !t.numberType && t.value == ConstantObject;
+}
 inline uint objectBinding(Token t) {
     uint id = t.numberType & ~(ObjectUse | OrderedUse);
     return t.kind == Ident && !t.high && (t.numberType & ObjectUse) && id <= MaxAliases ? id : 0;

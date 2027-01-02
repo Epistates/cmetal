@@ -135,6 +135,7 @@ struct InitFrame {
 // A zero stride means there is no pending aggregate initializer.
 struct LocalInit {
     uint var, stride, level;
+    bool exact = false;
 };
 enum : uint { LabelBuckets = 64, MaxUnionChoices = 1024 };
 struct UnionChoice {
@@ -884,7 +885,7 @@ struct Parser {
             scratch->values[depth++] = lhs;
             if (heldValues + depth > result.temps) result.temps = heldValues + depth;
         } else if (record(lhs.type)) {
-            if (k != '=' || recordTag(records, tagIndex(lhs.type)).hasConst) { fail(BadLvalue); return; }
+            if (k != '=' || (recordTag(records, tagIndex(lhs.type)).memberQualifiers & ConstQual)) { fail(BadLvalue); return; }
         } else if (k == '=') {
             --result.ops;
             if (lhs.place != Indirect && !bitPlace(lhs.place)) --depth;
@@ -2280,9 +2281,10 @@ struct Parser {
             result.arrayBytes += alignTo((array ? bound : 1) * stride, 8);
             return;
         }
+        bool exact = constantAggregate(ts[i - 1]);
         bool list = take('{');
         beginLocalInit(0, type, bound, list);
-        init = LocalInit{var, stride, uint(list)};
+        init = LocalInit{var, stride, uint(list), exact};
     }
 
     // Clear only the gaps so an explicit volatile initializer never gets
@@ -2291,17 +2293,51 @@ struct Parser {
         if (end > start) emit(ZeroArray, start, record(type) || row(type) ? 0 : widthShift(type), end - start);
     }
 
-    void initializeZero(Expr lhs) {
-        i += 2;
-        push(Literal, 0, lhs.type);
+    void initializeLiteral(Expr lhs, uint low, uint high) {
+        push(Literal, low, lhs.type);
         if (result.diag.error) return;
+        ir[result.ops - 1].pc = pointer(lhs.type) ? 0 : high;
         writeValue(lhs.type, lhs.place, false, lhs.copies);
         --depth;
+    }
+    void initializeZero(Expr lhs) {
+        i += 2;
+        initializeLiteral(lhs, 0, 0);
+    }
+
+    // A plain and a u8 literal can initialize any character array.
+    // When signedness changes, even one non-ASCII code unit loses value.
+    bool exactString(uint type) const {
+        for (uint at = i; ts[at].kind == StringToken; ++at) {
+            Token t = ts[at];
+            if (stringWidth(t) != 1 || unsignedInteger(type) == unsignedInteger(stringType(t, records->plainChar)))
+                continue;
+            uint pos = stringStartByte(src, t.pos);
+            for (uint n = 0; n < t.value; ++n) {
+                uint unit = 0;
+                if (!readLiteral(src, pos, ts[at + 1].pos, t.numberType, unit) || unit > 127) return false;
+            }
+        }
+        return true;
+    }
+    MC_NOINLINE ConstValue constantItem(InitFrame item) {
+        uint start = i, stop = initializerEnd(ts, i);
+        if (stop == None || record(item.type)) { fail(BadConstexpr); return ConstValue{}; }
+        ConstValue v = integerConstant(false, stop, false, false, ConstexprSpec);
+        if (result.diag.error) return ConstValue{};
+        uint width = fieldWidth(item.bits);
+        if (!exactInitializer(v, item.type) || (width && width < 64 &&
+            ((v.bits() + (unsignedInteger(item.type) ? 0 : U64(1) << (width - 1))) >> width))) {
+            i = start;
+            fail(BadConstexpr);
+        }
+        return v;
     }
 
     // The expression stack below base belongs to the surrounding call,
     // assignment or initializer. Only the top two slots hold this item.
-    MC_NOINLINE bool nextLocalItem(REF uint &level, REF Expr &lhs, uint index = 0, uint base = 0) {
+    MC_NOINLINE bool nextLocalItem(REF uint &level, REF Expr &lhs, uint index = 0, uint base = 0,
+                                   bool exact = false) {
         DEV InitFrame &root = scratch->aggregates[index];
         InitFrame item = root;
         bool list = level != index, sparse = root.filled == None;
@@ -2331,6 +2367,7 @@ struct Parser {
                 lhs.copies = item.copies;
             } else {
                 if (!stringInit(item.type, ts[i])) { fail(ArrayInit); return false; }
+                if (exact && !exactString(item.type)) { fail(BadConstexpr); return false; }
                 uint width = stringWidth(ts[i]), capacity = item.extent * width;
                 uint bytes = stringLiteral();
                 if (bytes == capacity + width) bytes = capacity;
@@ -2341,9 +2378,13 @@ struct Parser {
                 if (!list || result.diag.error) break;
                 continue;
             }
-            if (!emptyInitializer()) return true;
-            initializeZero(lhs);
-            if (result.diag.error) return false;
+            if (emptyInitializer()) initializeZero(lhs);
+            else if (exact) {
+                ConstValue v = constantItem(item);
+                if (result.diag.error) return false;
+                initializeLiteral(lhs, v.low, v.high);
+            } else return true;
+            if (!list || result.diag.error) return false;
         }
         return false;
     }
@@ -2622,6 +2663,7 @@ struct Parser {
         expression.rows = scratch->rows;
         expression.rowCount = localRows;
         expression.checkRange = bound || stop != None;
+        expression.addresses = purpose == ConstexprSpec;
         uint start = i, questions = 0;
         for (;;) {
             if (!resumeConstant(expression, i, scratch->generic)) { fail(BadGeneric); return ConstValue{}; }
@@ -2662,7 +2704,7 @@ struct Parser {
         }
         ConstValue value = scratch->constants.values[0];
         if (stop != None) {
-            if (i != stop || (purpose && (pointerOrNull(value.type) || floating(value.type)))) {
+            if (i != stop || (purpose && purpose != ConstexprSpec && (pointerOrNull(value.type) || floating(value.type)))) {
                 i = start;
                 fail(BadType);
             } else if ((purpose == StaticAssert && !value.truth()) || (!purpose && value.bits() != 0)) {
@@ -3050,6 +3092,7 @@ struct Parser {
             }
         }
         i = s.init;
+        bool exact = i && constantAggregate(ts[i - 1]);
         if (i && ts[i - 1].kind == '=' && ts[i - 1].numberType) {
             Token v = ts[i - 1];
             if (!roomInGap()) return;
@@ -3068,11 +3111,17 @@ struct Parser {
             entry.copies = item.copies;
             if (item.extent) {
                 if (!stringInit(item.type, ts[i])) { fail(ArrayInit); return; }
+                if (exact && !exactString(item.type)) { fail(BadConstexpr); return; }
                 entry.value = i;
                 entry.width = 0;
                 if (stringExtent(ts, i) - 1 > item.extent) { fail(ArrayInit); return; }
             } else if (emptyInitializer()) {
                 i += 2;
+            } else if (exact) {
+                ConstValue v = constantItem(item);
+                if (result.diag.error) return;
+                entry.value = v.low;
+                entry.high = pointer(v.type) ? 0 : v.high;
             } else if (record(item.type) || !staticScalar(item.type, entry, imaginary)) {
                 fail(StaticInit);
                 return;
@@ -3115,7 +3164,7 @@ struct Parser {
 
     // Check the parts of block declarations consumed by layoutTypes
     // against the parameters and locals visible at the declaration.
-    void localBindings(uint at, uint end) {
+    MC_NOINLINE void localBindings(uint at, uint end) {
         uint start = frames == 1 ? 0 : scratch->frames[frames - 1].saved;
         bool bound = false;
         for (++at; at < end; ++at) {
@@ -3242,11 +3291,7 @@ struct Parser {
                 Token folded = ts[i - 1];
                 if (folded.numberType) {
                     depth = 0;
-                    push(Literal, folded.value, type);
-                    if (result.diag.error) return;
-                    ir[result.ops - 1].pc = pointer(type) ? 0 : folded.high;
-                    writeValue(type, var, false);
-                    --depth;
+                    initializeLiteral(Expr{type, var, 0}, folded.value, folded.high);
                     i = initializerEnd(ts, i);
                 } else if (emptyInitializer()) {
                     depth = 0;
@@ -3552,7 +3597,7 @@ struct Parser {
             Op address = resumeState(), aggregate = resumeState();
             lhs = Expr{address.kind, address.arg, 0};
             lhs.copies = address.slot;
-            init = LocalInit{aggregate.kind, aggregate.arg, aggregate.slot};
+            init = LocalInit{aggregate.kind, aggregate.arg, aggregate.slot, aggregate.pc != 0};
         } else if (part == Assembly) beginAssembly(assembly);
         else if (part == Case || part == Default || spec.type != None) {
             prepareClause(part, spec, symbol, lhs, init);
@@ -3560,7 +3605,7 @@ struct Parser {
         }
         // Revisit this loop once for each aggregate initializer element.
         while (!result.diag.error) {
-            if (!resuming && init.stride && !nextLocalItem(init.level, lhs)) break;
+            if (!resuming && init.stride && !nextLocalItem(init.level, lhs, 0, 0, init.exact)) break;
             if (part == Assembly && !nextAssembly(assembly)) {
                 if (!result.diag.error) endAssembly(assembly);
                 return;
@@ -3572,7 +3617,7 @@ struct Parser {
             expression(base, context, init.level ? init.level : uint(init.stride != 0), part != Assembly);
             if (result.diag.error) return;
             if (paused) {
-                suspend(Op{init.var, init.stride, init.level, 0});
+                suspend(Op{init.var, init.stride, init.level, uint(init.exact)});
                 suspend(Op{lhs.type, lhs.place, lhs.copies, 0});
                 return;
             }
