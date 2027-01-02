@@ -18,7 +18,7 @@ Start with `make test`. On a Mac with a visible GPU, follow with `make test-meta
 | `make demo` | Compiles and links Fibonacci with Metal, prints the CLI commands and compiler work counts, then checks the sequence. Xcode runs this as `testQuickStart` |
 | `make test` | Builds the Metal library, runs the shared passes on the CPU, links and executes native code, and compares results with Clang |
 | `make test-metal` | Runs the same suite with Metal and CPU object and diagnostic comparisons |
-| `make test-archive` | Standalone CLI, tool selection, corrupt cache recovery, pipeline validation and cancellation using simulated tools. Included in `make test` |
+| `make test-archive` | Overlapping shader builds, recovery after a failed compile, standalone CLI, tool selection, corrupt cache recovery, pipeline validation and cancellation using simulated tools. Included in `make test` |
 | `make test-sdk` | [C and Swift clients](sdk.md) on CPU, ABI, virtual sources, independent batches, object parity with the CLI, Clang linkage, concurrency and diagnostics |
 | `make test-sdk-metal` | Same clients with Metal and CPU comparison. Xcode's `testSDK` also runs the Swift profiling clients in counts mode |
 | `make sdk-stats` | File and in-memory requests with byte comparisons and no elapsed times. Use `CMETAL_MODE=--verify` on a GPU |

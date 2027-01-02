@@ -12,6 +12,7 @@
 - Parallelize more of declaration indexing and object layout on Metal. Add SIMD scanning and work sharing on the CPU, including large individual files. Use `CMETAL_CPU_JOBS` to limit CPU workers.
 - Raise the `--batch-size` limit to 2,048 inputs. Use it by default for independent Metal and Verify SDK batches. Limit preprocessing to 256 root files per group.
 - Size type tables per source file and share parser scratch across successive jobs in batches of short files. Report table usage and retries in `--stats`.
+- Keep concurrent Xcode and Make shader builds from overwriting each other's temporary files. Preserve the previous library when compilation fails.
 - Make the [static SDK library](docs/sdk.md#build-the-sdk) independent of object timestamps and owner IDs.
 - Extend checks for mixed compiler builds, custom sections, freestanding guests and host applications with both external and embedded Metal libraries.
 

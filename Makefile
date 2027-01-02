@@ -49,9 +49,15 @@ test-metal-archive: metal-archive
 
 # Keep older builds conservative until Metal has recorded its includes.
 # Host-only changes should leave the device library and its archive alone.
+# Xcode and the CLI can build the same target concurrently. Give each
+# invocation private files and publish the finished library last.
 build/compiler.metallib: src/compiler.metal $(if $(wildcard $(SHADER_DEPS)),,$(HEADERS)) scripts/metal-tool.sh Makefile | build
-	$(METAL_TOOL) metal $(METALFLAGS) -MMD -MP -MT $@ -MF $(SHADER_DEPS).tmp $< -o $@
-	mv $(SHADER_DEPS).tmp $(SHADER_DEPS)
+	@set -eu; tmp=$$(mktemp "$@.XXXXXXXX"); \
+	    trap 'rm -f "$$tmp" "$$tmp.d"' EXIT; \
+	    $(METAL_TOOL) metal $(METALFLAGS) -MMD -MP -MT $@ -MF "$$tmp.d" $< -o "$$tmp"; \
+	    chmod +r "$$tmp"; \
+	    mv "$$tmp.d" $(SHADER_DEPS); \
+	    mv "$$tmp" $@
 
 -include $(SHADER_DEPS)
 
@@ -185,6 +191,7 @@ test-metal-host-metal: build/cmetal
 	python3 -B tests/metal_host.py --verify
 
 test-archive: build/cmetal
+	python3 -B tests/metal_build.py
 	python3 -B tests/metal_archive.py
 
 test: build/cmetal test-scan test-archive
