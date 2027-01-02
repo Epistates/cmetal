@@ -327,6 +327,7 @@ MC_NOINLINE inline Diagnostic callbackParameters(DEV Records *r, DEV const uchar
             if (saved) param = qualify(param, saved & QualMask) + Pointer;
         } else {
             if (f.arity == MaxArgs) return issue(ts[i], TooManyArgs);
+            i = skipAnnotations(ts, i);
             if (ts[i].kind == Register) ++i;
             uint base = skipQualifiers(ts, i);
             Diagnostic d = {};
@@ -357,6 +358,7 @@ MC_NOINLINE inline Diagnostic callbackParameters(DEV Records *r, DEV const uchar
                 for (uint j = 0; j < f.arity; ++j)
                     if (f.params[j] && sameName(src, ts[i], ts[f.params[j]])) return issue(ts[i], DuplicateName);
                 f.params[f.arity] = i++;
+                i = skipAnnotations(ts, i);
             }
             if (nested) {
                 if (ts[i].kind == '[') {
@@ -851,7 +853,8 @@ MC_NOINLINE inline Diagnostic defineRecord(DEV Records *r, DEV const uchar *src,
             continue;
         }
         if (k == Enum) {
-            uint open = i + 1 + uint(ts[i + 1].kind == Ident);
+            uint open = skipAnnotations(ts, i + 1, MaybeUnused | Deprecated | NoDiscard);
+            open += uint(ts[open].kind == Ident);
             if (ts[open].kind == '{') {
                 Diagnostic d = defineEnum(r, src, ts, i, end, open);
                 if (d.error) return d;
@@ -912,7 +915,8 @@ inline Diagnostic addAlias(DEV Records *r, DEV const uchar *src, DEV Token *ts,
 
 inline Diagnostic defineEnum(DEV Records *r, DEV const uchar *src, DEV Token *ts,
                              uint at, uint end, REF uint &i) {
-    uint name = ts[at + 1].kind == Ident ? at + 1 : None;
+    uint head = skipAnnotations(ts, at + 1, MaybeUnused | Deprecated | NoDiscard);
+    uint name = ts[head].kind == Ident ? head : None;
     uint id = r->enumCount;
     if (name != None) {
         uint prior = enumAt(r, src, ts, name);
@@ -936,6 +940,7 @@ inline Diagnostic defineEnum(DEV Records *r, DEV const uchar *src, DEV Token *ts
     for (;;) {
         if (ts[i].kind != Ident) return issue(ts[i], BadEnum);
         uint member = i++;
+        i = skipAnnotations(ts, i);
         if (ts[i].kind == '=') {
             ++i;
             Diagnostic d = typeConstant(r, src, ts, i, bits, false);
@@ -1180,6 +1185,13 @@ inline void prepareDeclarations(DEV Unit *u, DEV const uchar *src, DEV Token *ts
             if (u->diag.error) return;
         }
         uint end = chunks[b].first + chunks[b].count;
+        if (chunks[b].flags & HasBrackets) {
+            for (uint i = chunks[b].first; i < end; ++i) {
+                if (ts[i].kind != '[' || ts[i + 1].kind != '[') continue;
+                u->diag = markAttribute(src, ts, i);
+                if (u->diag.error) return;
+            }
+        }
         // Mark the keyword, before any lookahead for nested tags or typedefs.
         // Only chunks with a pragma or types under a cap need this walk.
         if ((chunks[b].flags & HasPack) || (cap && (chunks[b].flags & HasTypes))) {
@@ -1278,7 +1290,8 @@ inline void layoutRecords(DEV Unit *u, DEV Records *r, DEV const uchar *src, DEV
             if (k == Typedef || k == Enum) {
                 uint at = skipQualifiers(ts, i + uint(k == Typedef));
                 bool enumeration = ts[at].kind == Enum;
-                uint open = enumeration ? at + 1 + uint(ts[at + 1].kind == Ident) : at;
+                uint open = enumeration ? skipAnnotations(ts, at + 1, MaybeUnused | Deprecated | NoDiscard) : at;
+                if (enumeration && ts[open].kind == Ident) ++open;
                 bool definition = enumeration && ts[open].kind == '{';
                 bool forward = enumeration && !definition && (k == Typedef || ts[open].kind == ';');
                 uint scope = None;
@@ -1292,6 +1305,7 @@ inline void layoutRecords(DEV Unit *u, DEV Records *r, DEV const uchar *src, DEV
                     uint first = i;
                     while (first && qualifierWord(ts[first - 1].kind)) --first;
                     if (first && (ts[first - 1].kind == Static || ts[first - 1].kind == Extern)) --first;
+                    while (first && ts[first - 1].kind == AttributeEnd) first = ts[first - 1].high;
                     uint prev = first ? ts[first - 1].kind : ';';
                     if (prev != ';' && prev != PackEnd && prev != '{' && prev != '}') {
                         u->diag = issue(ts[at], BadEnum); return;

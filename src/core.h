@@ -176,7 +176,7 @@ enum Kind : uint {
     SAddOverflow, UAddOverflow, SAddLOverflow, UAddLOverflow, SAddLLOverflow, UAddLLOverflow,
     SSubOverflow, USubOverflow, SSubLOverflow, USubLOverflow, SSubLLOverflow, USubLLOverflow,
     SMulOverflow, UMulOverflow, SMulLOverflow, UMulLOverflow, SMulLLOverflow, UMulLLOverflow,
-    NeonBuiltin, ThreadSpec, Expect, NoreturnSpec
+    NeonBuiltin, ThreadSpec, Expect, NoreturnSpec, AttributeEnd
 };
 inline bool functionSpecifier(uint k) { return k == Inline || k == NoreturnSpec; }
 inline bool typeQuery(uint k) { return k == TypeOf || k == TypeOfUnqual; }

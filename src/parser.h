@@ -4405,7 +4405,7 @@ struct Parser {
             uint param = f.params[j];
             if (f.boundParams & (1u << j)) {
                 if (ts[param].kind == '[') { i = param; param = 0; }
-                else i = param + 1;
+                else i = skipAnnotations(ts, param + 1);
                 while (ts[i].kind == ')') ++i;
                 if (!ts[i].high) {
                     ++i; // skip the outer bracket of an adjusted array
@@ -4432,6 +4432,29 @@ struct Parser {
                 continue;
             }
             if (kind() == PackPragma) { i += 4; continue; }
+            if (kind() == Attribute && ts[i].high) {
+                if (ts[i].value & FallThrough) {
+                    // A nested compound can end before the next label.
+                    // Do not leave a loop or the enclosing switch. The
+                    // label parser checks the jump into its own scope.
+                    uint end = ts[i].high + 1, next = end, scope = frames;
+                    while (ts[next].kind == '}' && scope && scratch->frames[scope - 1].kind == '{') {
+                        --scope;
+                        ++next;
+                    }
+                    if (!inBlock || !scope || scratch->frames[scope - 1].kind != '{' ||
+                        (ts[next].kind != Case && ts[next].kind != Default)) {
+                        fail(BadAttribute);
+                        return;
+                    }
+                    i = end;
+                    continue;
+                }
+                uint next = skipAnnotations(ts, i);
+                uint after = ts[next].kind;
+                if (after == Typedef || after == Auto || after == Enum ||
+                    (after == Ident && ts[next + 1].kind == ':')) i = next;
+            }
             if (trace && !unevaluated) {
                 // Consecutive braces, labels and other statements that
                 // emit no ops share the start of the next statement.

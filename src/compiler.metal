@@ -129,7 +129,7 @@ ENTRY void layoutTypes(DEV File *files ARG(0), DEV uchar *s ARG(1), DEV Token *t
     if (!f.unit.diag.error) {
         uint flags = 0;
         for (uint b = lane; b < chunksFor(f.unit.size); b += width) flags |= chunks[b].flags;
-        plain = metal::simd_all(!(flags & (HasTypes | HasStorage | HasWide | HasPack | HasTypeQueries)));
+        plain = metal::simd_all(!(flags & (HasTypes | HasStorage | HasWide | HasPack | HasTypeQueries | HasBrackets)));
     }
     if (lane) return;
 #endif

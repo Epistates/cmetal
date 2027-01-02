@@ -17,7 +17,8 @@ enum LexState : uint {
     Plain, Word, Numeric, Exponent, Line, OpenBlock, Block, Star, Tail2, Tail, Character, Escape,
     StringBody, StringEscape, UTF8CharacterTail, States
 };
-enum : uint { HasTypes = 1, HasStorage = 2, HasLibcalls = 4, HasWide = 8, HasPack = 16, HasTypeQueries = 32 };
+enum : uint { HasTypes = 1, HasStorage = 2, HasLibcalls = 4, HasWide = 8, HasPack = 16,
+              HasTypeQueries = 32, HasBrackets = 64 };
 struct Chunk {
     // Bits 16..31 hold the biased brace delta, 8..15 the token count
     // and 0..7 the exit state for each possible entry state.
@@ -802,6 +803,7 @@ inline void tokenize(DEV const Unit *u, DEV const uchar *src, DEV Chunk *chunks,
         }
         if (recordWord(t.kind) || t.kind == Typedef || t.kind == Enum || t.kind == '*' ||
             t.kind == AlignSpec) flags |= HasTypes;
+        if (t.kind == '[' && u->version >= C23) flags |= HasBrackets;
         if (t.kind == PackPragma) flags |= HasPack;
         if (t.kind == Auto && u->version >= C23) flags |= HasTypeQueries;
         if (libraryBuiltin(t.kind)) flags |= HasLibcalls;

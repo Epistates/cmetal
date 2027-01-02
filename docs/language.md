@@ -76,6 +76,7 @@ int main() {
 - Use `bool`, `true`, `false`, `static_assert`, `alignas`, `alignof`, `thread_local` and `nullptr` directly. The type of `nullptr` is distinct from `void *`. Include `<stddef.h>` for `nullptr_t`.
 - A declaration like `int f()` specifies zero arguments. A variadic function may use `(...)` alone. Call `va_start(ap)` with just the list or use the earlier two-argument form.
 - A function definition can omit parameter names. For example, `int second(int, int b) { return b; }` accepts two arguments. Inside a block, place a label before a declaration or just before the closing brace.
+- Query `__has_c_attribute(name)` in a preprocessor conditional. Use `[[maybe_unused]]`, `[[deprecated]]`, `[[nodiscard]]` and `[[noreturn]]` on declarations. Place `[[fallthrough]];` directly before the next case or default label in a switch. The compiler checks syntax and function restrictions. These annotations generate no warnings or optimization assumptions. Vendor namespaces and unknown attribute names probe as zero and are rejected on declarations.
 - Use `{}` to zero initialize an object, including a variable length array. An array declared without a bound still needs a nonempty initializer to infer its size.
 - Write binary integers such as `0b1010'1100` and use apostrophes between digits in integer or floating constants. The `u8` prefix gives character constants and string elements type `unsigned char`, also available as `char8_t` in `<uchar.h>`.
 - Use `#elifdef`, `#elifndef` and `__VA_OPT__`. For example, `#define LOG(fmt, ...) printf(fmt __VA_OPT__(,) __VA_ARGS__)` inserts a comma when the expanded arguments contain tokens. GNU modes also accept `__VA_OPT__`.
@@ -87,7 +88,7 @@ A quoted resource name searches the source file's directory followed by each `--
 
 In a conditional, compare `__has_embed("data.bin")` with `__STDC_EMBED_FOUND__`, `__STDC_EMBED_EMPTY__` or `__STDC_EMBED_NOT_FOUND__`. Successful disk probes and embedded files become Make dependencies. The 16 MiB source limit applies to both the input resource and the expanded C text. A static array also shares the 1 MiB limit for initialized data.
 
-Run `python3 tests/test.py --verify c23` or Xcode’s `testC23` for [cross-compiler calls](../tests/c23.c), macros, resources, bit operations and diagnostics. The C23 subset still omits `_BitInt`, `constexpr`, standard attribute syntax and fixed underlying enum types.
+Run `python3 tests/test.py --verify c23` or Xcode’s `testC23` for [cross-compiler calls](../tests/c23.c), macros, resources, bit operations and diagnostics. The C23 subset still omits `_BitInt`, `constexpr`, `[[unsequenced]]`, `[[reproducible]]` and fixed underlying enum types.
 
 ## GNU extensions and built-ins
 

@@ -149,6 +149,7 @@ MC_NOINLINE inline Diagnostic readHeader(DEV const uchar *src, DEV const Token *
         if (f.block && (ts[i].kind == Static || ts[i].kind == Extern)) {
             while (i) {
                 if (ts[i - 1].kind == ThreadSpec || functionSpecifier(ts[i - 1].kind)) { --i; continue; }
+                if (ts[i - 1].kind == AttributeEnd) { i = ts[i - 1].high; continue; }
                 if (ts[i - 1].kind != ')') break;
                 uint j = i - 1, depth = 1;
                 while (j && depth) {
@@ -269,6 +270,7 @@ MC_NOINLINE inline Diagnostic readHeader(DEV const uchar *src, DEV const Token *
     } else {
         for (;;) {
             if (f.arity == MaxArgs) return issue(ts[i], TooManyArgs);
+            i = skipAnnotations(ts, i);
             if (ts[i].kind == Register) {
                 f.registerParams |= 1u << f.arity;
                 ++i;
@@ -289,6 +291,7 @@ MC_NOINLINE inline Diagnostic readHeader(DEV const uchar *src, DEV const Token *
                     if (f.params[k] && sameName(src, ts[param], ts[f.params[k]]))
                         return issue(ts[param], DuplicateName);
             }
+            if (param != None) i = skipAnnotations(ts, i);
             Diagnostic err = adjustParameter(records, ts, d, i, f.arity, type, extent, param);
             if (err.error) return err;
             ++f.arity;
@@ -382,6 +385,10 @@ inline void discover(DEV const Unit *u, DEV const uchar *src, DEV Chunk *chunks,
                             ts[i].kind != ';' && ts[i].kind != ',' && !literalSuffix(ts[i].kind)));
         }
         if (i == u->tokens) break;
+        if (boundary && ts[i].kind == Attribute) {
+            uint next = skipAnnotations(ts, i);
+            if (ts[next].kind == Typedef) i = next;
+        }
         if (ts[i].kind == ';' || ts[i].kind == RecordDeclaration || (ts[i].kind == Typedef && !ts[i].high) ||
             ts[i].kind == PackPragma) continue;
         if (ts[i].kind == Enum && ts[ts[i].high].kind == ';') continue;

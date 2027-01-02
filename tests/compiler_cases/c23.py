@@ -354,6 +354,72 @@ int main(void) {
     print(f"ok   C23 checked arithmetic and {len(expected)//8:,} results from stdbit.h across five ranks")
 
 
+def c23_attributes():
+    unit = source("attr23.c", r"""
+#define USE(x) __has_c_attribute(x)
+#define MARK maybe_unused
+#if !defined(__has_c_attribute) || USE(MARK) < 201904L || !USE(__deprecated__)
+#error failed macro expansion in attribute query
+#endif
+#if USE(x::unused) || USE(zero) || !USE(fallthrough) || !USE(_Noreturn)
+#error failed feature check
+#endif
+#if USE(nodiscard) < 202003L || !__has_c_attribute(noreturn)
+#error missing standard attribute
+#endif
+[[__maybe_unused__]] typedef int T;
+[[noreturn]] void stop(int);
+[[nodiscard("use " "this")]] static int bump(int v) { return v + 1; }
+[[deprecated("replaced")]] [[maybe_unused]] static int old(void) { return 0; }
+struct [[nodiscard]] Value { [[maybe_unused]] int n; };
+enum [[maybe_unused]] Color { Red [[deprecated]], Green = 3 };
+static int evaluate([[MARK]] int spare, T value [[maybe_unused]]) {
+    [[maybe_unused, deprecated,]] int local = spare;
+    [[MARK]] static int limit = 3;
+    struct Value x = { value };
+    switch (x.n) {
+    case Green: {
+        x.n = bump(x.n);
+        [[__fallthrough__]];
+    }
+    default:
+        x.n += limit;
+    }
+    return x.n;
+}
+int main(void) { return evaluate(2, 3) != 7 || evaluate(3, 1) != 4; }
+""")
+    for args in ([*CLANG, "-std=c23"], [*CC, "-std=c23", "-O0"], [*CC, "-std=gnu23", "-O3", "-fuse-ld=metal"]):
+        run(*args, unit, "-o", "attr23")
+        run("./attr23")
+
+    # Start the first bracket in every byte lane, including the final
+    # byte of the lexer chunk. The identifier is also a typedef name.
+    parts = ["typedef int maybe_unused;\n"]
+    pos = len(parts[0])
+    for i in range(128):
+        line = " " * ((i - pos) % 128) + f"[[maybe_unused]] int unused{i};\n"
+        parts.append(line)
+        pos += len(line)
+    run(*CC, "-std=c23", "-c", source("lanes23.c", "".join(parts)))
+    for invalid in (
+        "[[noreturn]] int x;", "[[nodiscard]] int x;", "int f([[noreturn]] int p);",
+        "[[maybe_unused(1)]] int x;", "[[deprecated()]] void g(void);",
+        "[[nodiscard(7)]] int h(void);", "[[maybe_unused deprecated]] int x;",
+        "[[maybe_unused] int x;", "[[", "[[not_supported]] int x;", "int x; [[maybe_unused]]",
+        "void f(void) { [[fallthrough]]; }", "int f(void){return [[maybe_unused]] 1;}",
+        "int f(int x){switch(x){case 0: [[fallthrough]]; x++; default: break;}return x;}",
+        "int f(int x){switch(x){case 0: [[fallthrough(1)]]; default: break;}return x;}",
+    ):
+        run(*CC, "-std=c23", "-c", source("bad-attr.c", invalid), fails=True)
+    for probe in ("()", "(77)", "(a:b)", "(a::)", "(a, b)", "(maybe_unused", ""):
+        run(*CC, "-std=c23", "-E", source("probe.c", "#if __has_c_attribute" + probe + "\n#endif\n"),
+            fails=True)
+    run(*CC, "-std=c17", "-c", source("probe.c", "#ifdef __has_c_attribute\n#error C23 only\n#endif\nint object;\n"))
+    run(*CC, "-std=c17", "-c", source("probe.c", "[[maybe_unused]] int x;"), fails=True)
+    print("ok   C23 attribute queries, declaration and switch annotations, split ranges and invalid uses")
+
+
 def c23_diagnostics():
     for code in (
         "const auto a=3; int main(){a=4;}", "int f(){const auto s=\"a\"; s=\"b\";return 0;}",

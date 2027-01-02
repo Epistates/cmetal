@@ -3,6 +3,61 @@
 
 namespace mc {
 
+// Keep preprocessing probes and the declaration parser in agreement.
+// Double underscores on both sides are an alternative spelling.
+enum : uint { MaybeUnused = 1, Deprecated = 2, NoDiscard = 4, NoReturn = 8, FallThrough = 16 };
+inline uint standardAttribute(DEV const uchar *p, uint n) {
+    if (n > 4 && p[0] == '_' && p[1] == '_' && p[n-2] == '_' && p[n-1] == '_') {
+        p += 2;
+        n -= 4;
+    }
+    if (matches(p, n, "maybe_unused")) return MaybeUnused;
+    if (matches(p, n, "deprecated")) return Deprecated;
+    if (matches(p, n, "nodiscard")) return NoDiscard;
+    if (matches(p, n, "noreturn") || matches(p, n, "_Noreturn")) return NoReturn;
+    if (matches(p, n, "fallthrough")) return FallThrough;
+    return 0;
+}
+
+// Mark the range once, even when it spans chunks. Keep the inner brackets
+// balanced for walks over expressions and all source indices intact.
+MC_NOINLINE inline Diagnostic markAttribute(DEV const uchar *src, DEV Token *ts, uint start) {
+    uint i = start + 2, flags = 0;
+    while (ts[i].kind != ']') {
+        if (ts[i].kind == ',') { ++i; continue; }
+        Token name = ts[i++];
+        if (name.kind != Ident && name.kind != NoreturnSpec) return issue(name, BadAttribute);
+        uint flag = standardAttribute(src + name.pos, name.value);
+        if (!flag) return issue(name, BadAttribute);
+        flags |= flag;
+        if (ts[i].kind == '(') {
+            if (!(flag & (Deprecated | NoDiscard))) return issue(ts[i], BadAttribute);
+            ++i;
+            if (ts[i].kind != StringToken) return issue(ts[i], BadAttribute);
+            while (ts[i].kind == StringToken && !ts[i].numberType) ++i;
+            if (ts[i].kind != ')') return issue(ts[i], BadAttribute);
+            ++i;
+        }
+        if (ts[i].kind != ',') break;
+        ++i;
+    }
+    if (ts[i].kind != ']' || ts[++i].kind != ']') return issue(ts[i], BadAttribute);
+    if (flags & FallThrough) {
+        if (flags != FallThrough || ts[i + 1].kind != ';') return issue(ts[start], BadAttribute);
+    }
+    ts[start].kind = Attribute;
+    ts[start].value = flags;
+    ts[start].high = i + 1;
+    ts[i].kind = AttributeEnd;
+    ts[i].high = start;
+    return Diagnostic{};
+}
+
+inline uint skipAnnotations(DEV const Token *ts, uint i, uint allowed = MaybeUnused | Deprecated) {
+    while (ts[i].kind == Attribute && ts[i].high && !(ts[i].value & ~allowed)) i = ts[i].high;
+    return i;
+}
+
 inline bool attributeStart(uint k) { return k == Attribute || k == AlignSpec; }
 inline void requestAlignment(REF Alignment &a, uint bytes, bool standard = false) {
     if (bytes > a.bytes) a.bytes = bytes;
@@ -98,6 +153,14 @@ MC_NOINLINE inline Diagnostic readAttributes(DEV const uchar *src, DEV const Tok
         if (ts[i].kind == AlignSpec) {
             if (ts[i].high <= i) return issue(ts[i], BadAlignment);
             requestAlignment(attrs.alignment, ts[i].value, true);
+            i = ts[i].high;
+            continue;
+        }
+        if (ts[i].high) {
+            uint flags = ts[i].value;
+            if (flags & FallThrough) return issue(ts[i], BadAttribute);
+            if ((flags & NoReturn) || ((flags & NoDiscard) &&
+                (!i || !recordWord(ts[i - 1].kind)))) attrs.flags |= AttrFunctionOnly;
             i = ts[i].high;
             continue;
         }
