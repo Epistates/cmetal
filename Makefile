@@ -24,7 +24,7 @@ CLI_FLAGS = $(COMPILER_FLAGS) -Wl,-sectcreate,__TEXT,__mcpipelines,tests/pipelin
 .PHONY: fetch-pcre2 test-pcre2 test-pcre2-metal
 .PHONY: test-ffmpeg-full test-ffmpeg-full-metal prepare-ffmpeg-full check-ffmpeg-full-metal
 .PHONY: test-numeric test-scan test-tsan bench-compare header-work header-work-metal
-.PHONY: test-kernel test-kernel-metal
+.PHONY: test-kernel test-kernel-metal test-gpucc test-gpucc-metal
 .PHONY: metal-lines metal-lines-embedded test-metal-host test-metal-host-metal
 .PHONY: boot boot-run test-boot test-boot-metal
 .PHONY: check-docs dist test-archive demo
@@ -206,6 +206,12 @@ test-reference: build/cmetal
 
 test-reference-metal: build/cmetal
 	python3 tests/reference.py --verify
+
+test-gpucc: build/cmetal
+	python3 -B tests/gpucc.py --cpu
+
+test-gpucc-metal: build/cmetal
+	python3 -B tests/gpucc.py --verify
 
 test-kernel: build/cmetal
 	python3 tests/reference.py --cpu --kernel

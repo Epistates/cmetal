@@ -70,11 +70,11 @@ def mixed_calls(name):
 
 
 @contextmanager
-def running_worker():
+def running_worker(*, command=CC, cwd=None):
     import json
     import select
 
-    with subprocess.Popen([*CC, "--worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen([*command, "--worker"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as child:
         def send(request, failure=False, timeout=90):
             child.stdin.write((request if isinstance(request, bytes) else json.dumps(request).encode()) + b"\n")

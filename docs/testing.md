@@ -110,7 +110,20 @@ Use `--cpu` in place of `--verify` for the CPU implementation. Each invocation s
 
 ## Test real C projects
 
-For the gpucc checks, use [the tested revision](https://github.com/kklemon/gpucc/tree/15c7fcf6ddff818b627531815f4acb3fce88c94c) in `../reference/gpucc` or set `GPUCC` to its absolute checkout path. For the other projects, drop the `-metal` suffix from each `test-` target to run its CPU counterpart.
+For the original gpucc checks, use [the tested revision](https://github.com/kklemon/gpucc/tree/15c7fcf6ddff818b627531815f4acb3fce88c94c) in `../reference/gpucc` or set `GPUCC` to its absolute checkout path. For the other projects, drop the `-metal` suffix from each `test-` target to run its CPU counterpart.
+
+To exercise the larger portable suite, [the GPUCC comparison](../tests/gpucc.py) reads the [refactor revision](https://github.com/kklemon/gpucc/tree/4660f3ae4eb3992f4523ae1b13e5abe6e42abbc2) from the local Git object store. Have that commit available in the same clone. The runner extracts only the fixture directories into temporary storage. It leaves the checkout unchanged.
+
+```sh
+make test-gpucc
+make test-gpucc-metal
+# Run one level with both linkers
+python3 -B tests/gpucc.py --verify --level 2 --linker apple metal
+# Inspect a trusted checkout or an unpacked source archive
+GPUCC=/path/to/gpucc python3 -B tests/gpucc.py --cpu --current --suite preprocessor
+```
+
+The pinned suite includes 100 optimizer programs, 44 preprocessor programs and 16 code quality benchmarks. CMetal runs each at `-O0` through `-O3` with the Apple linker by default. The Metal target also checks that both compiler backends agree. Each executable must exit successfully and print the same bytes as an arm64 Clang build with floating point contraction off. The benchmarks use `SCALE_DIV=16` to check their results. These runs do not measure performance. Only use `--current` for sources you trust, since the tests execute native code.
 
 The optional downloads go under `build/upstream/`. [The fetch script](../scripts/fetch-upstream.sh) verifies each new archive with SHA-256 before extraction. It leaves existing trees alone. The test targets use temporary build directories and do not download anything.
 
