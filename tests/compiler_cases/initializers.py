@@ -95,6 +95,40 @@ int main(void) {{
     print("ok   GNU range cursors, single evaluation, 200 overlapping writes and 7,995 ordered relocations")
 
 
+def record_brace_elision():
+    flat = source("flat.c", """
+        #include <stdio.h>
+        typedef long I;
+        typedef struct { I columns[2]; I row, count; } Entry;
+        typedef struct { Entry entry; int tag; } Item;
+        Entry table[] = { ((I)8 + (I)9), (I)2, -1, 4, 5, 6, 7, 8, 9, 10 };
+        Entry fixed[2] = { 1, 2, 3, 4, { {5,6}, 7, 8 } };
+        Item nested[] = { 1, 2, 3, 4, 5, [2].entry = {6,7,8,9}, 10 };
+        struct Pair { int a, b; };
+        struct Pair selected[] = { [2] = 5, 6, 7, 8 };
+        static Entry make(void) { return table[1]; }
+        int main(void) {
+            Entry mixed[] = { table[2], make(), 1 ? table[0] : table[2], 3, 5, 7, 9 };
+            Entry local[] = { 1, 2, 3, 4, 5, 6 };
+            if (sizeof table != 3*sizeof(Entry) || sizeof nested != 3*sizeof(Item)) return 1;
+            if (sizeof mixed != 4*sizeof(Entry) || sizeof local != 2*sizeof(Entry)) return 2;
+            if (sizeof selected != 4*sizeof(struct Pair)) return 3;
+            printf("%ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %d %d %d %d\\n",
+                table[0].columns[0], table[0].row, table[1].count, table[2].count, fixed[1].row,
+                mixed[0].columns[1], mixed[1].count, mixed[2].columns[0], mixed[3].row,
+                local[1].count, nested[0].tag, nested[2].tag, selected[2].b, selected[3].a);
+            return 0;
+        }
+    """)
+    for tool in (CLANG, CC + ["-O0"], CC + ["-O3", "-fuse-ld=metal"]):
+        run(*tool, "-std=c11", flat, "-o", "flat")
+        assert run("./flat").stdout == "17 -1 8 0 7 10 8 17 7 0 5 10 6 7\n"
+    for code in ("struct P p[1]={1,2,3};", "struct P p[]={{1,2,3}};",
+                 "int main(void){struct P p[1]={1,2,3};return p[0].a;}"):
+        run(*CC, "-c", source("excess.c", "struct P { int a,b; };" + code), fails=True)
+    print("ok   omitted record braces, inferred counts, nested arrays, designators and whole record expressions")
+
+
 def designated_initializers():
     # Later positional items continue within the selected subobject.
     # The same initializer must infer three elements at both storage durations.

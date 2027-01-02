@@ -122,6 +122,7 @@ def language_tests():
     declarations.enum_constants()
     initializers.range_designators()
     initializers.designated_initializers()
+    initializers.record_brace_elision()
     initializers.static_compound_literals()
     initializers.compound_literals()
     initializers.designated_matrix()

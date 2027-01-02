@@ -2103,6 +2103,31 @@ struct Parser {
         return kind() == '{' && records->version >= C23 && ts[i + 1].kind == '}';
     }
 
+    // A list can initialize a nested record one scalar at a time, or
+    // supply a whole record expression. Preserve the latter for calls,
+    // compound literals and conditional expressions.
+    MC_NOINLINE bool scalarInitializer() const {
+        uint at = i;
+        while (ts[at].kind == '(' && !startsType(at + 1)) ++at;
+        uint k = ts[at].kind;
+        if (k == '(') {
+            uint pos = at + 1, extent = 0;
+            uint type = localType(pos, extent);
+            if (type == None || extent || record(type) || ts[pos].kind != ')') return false;
+        } else if (k == Ident) {
+            if (!enumConstant(at) && !objectBinding(ts[at])) return false;
+        } else if (k != Number && k != SizeOf && k != AlignOf && k != OffsetOf && k != StringToken &&
+                   k != '+' && k != '-' && k != '~' && k != '!' && k != '&') return false;
+        uint depth = 0;
+        for (uint j = i; ; ++j) {
+            uint token = ts[j].kind;
+            if (token == '?' || token == End || token == ';' || token == '{') return false;
+            if (token == ',' || token == '}') return !depth;
+            if (token == '(') ++depth;
+            if (token == ')' && depth) --depth;
+        }
+    }
+
     // The closest explicit brace owns each designation. Intermediate
     // fields and array indices push implicit frames so a following
     // positional item can continue from the selected subobject.
@@ -2221,7 +2246,7 @@ struct Parser {
             // The caller fills omitted subobjects with zero.
             if ((item.extent || record(item.type)) && !designated && scratch->aggregates[level - 1].count == 1 &&
                 kind() == Number && !numberBits(ts[i]) && ts[i + 1].kind == '}') { ++i; continue; }
-            if (item.extent) {
+            if (item.extent || (record(item.type) && scalarInitializer())) {
                 if (level == MaxFrames - heldInits) { fail(DeepNesting); return false; }
                 item.implicit = 1;
                 scratch->aggregates[level++] = item;

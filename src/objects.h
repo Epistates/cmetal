@@ -382,7 +382,9 @@ inline Diagnostic readObject(DEV const uchar *src, DEV const Token *ts, uint i, 
                     if (start) return issue(ts[i], StaticInit);
                     start = true;
                 } else if (start) {
-                    indexed |= k == '[';
+                    // In an array of records several scalar expressions
+                    // can contribute to the same element.
+                    indexed |= k == '[' || (f.extent && record(f.type) && k != '{');
                     ++count;
                     start = false;
                 }
