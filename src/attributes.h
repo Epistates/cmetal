@@ -216,7 +216,7 @@ MC_NOINLINE inline Diagnostic readAttributes(DEV const uchar *src, DEV const Tok
                     Token amount = ts[++i];
                     bytes = amount.value;
                     if (amount.kind != Number || amount.high || floating(amount.numberType) || !bytes ||
-                        bytes > 16 || (bytes & (bytes - 1)) || ts[++i].kind != ')')
+                        bytes > MaxAlignment || (bytes & (bytes - 1)) || ts[++i].kind != ')')
                         return issue(amount, BadAlignment);
                     ++i;
                 }
@@ -310,7 +310,7 @@ MC_NOINLINE inline Diagnostic assignSection(DEV Unit *u, DEV CustomSection *sect
 
     CustomSection s = {};
     s.segment = seg;
-    s.code = code;
+    s.alignment = code ? 4 : 8;
     for (uint j = 0; j < n; ++j) {
         if (name[j] == ',') return issue(token, BadSection);
         s.name[j / 4] |= uint(name[j]) << ((j & 3) * 8);
@@ -319,7 +319,7 @@ MC_NOINLINE inline Diagnostic assignSection(DEV Unit *u, DEV CustomSection *sect
         DEV const CustomSection &other = sections[j];
         if (other.segment != seg || other.name[0] != s.name[0] || other.name[1] != s.name[1] ||
             other.name[2] != s.name[2] || other.name[3] != s.name[3]) continue;
-        if (other.code != s.code) return issue(token, BadSection);
+        if (codeSection(other) != code) return issue(token, BadSection);
         f.attrs.section = j + 1;
         return Diagnostic{};
     }

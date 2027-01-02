@@ -24,7 +24,9 @@ enum Opcode : uint {
     VectorMemory, LabelAddress, LabelTarget, IndirectJump, ThreadAddress, EnterExpr, ExitExpr, TempOffset
 };
 static_assert(uint(NoreturnSpec) < uint(Literal), "tokens must not overlap IR opcodes");
-enum : uint { ZeroAllocation = 1u << 31 };
+// AllocateArray holds an 8-bit home slot, a 19-bit fixed stride, the
+// log2 alignment when greater than 16, and the empty initializer flag.
+enum : uint { ArrayStrideMask = (1u << 19) - 1, ArrayAlignShift = 27, ZeroAllocation = 1u << 31 };
 struct Op {
     // Until lowering, pc stores a call or argument offset, a string's
     // byte count, a pointer stride or the high word of a literal or case value.
@@ -332,7 +334,10 @@ struct Parser {
         if (unevaluated || (!result.dynamicArrays && !result.rowSizes && !records->abstractRows)) ++unevaluated;
         else {
             ++tentativeSizes;
-            saved = result.arrayBytes | (result.addressed << 30) | (result.wideStack << 31);
+            // Fixed stack objects use up to 20 bits of storage. An
+            // explicit frame boundary is always a multiple of 16.
+            static_assert(MaxArrayBytes < (1u << 20) && MaxAlignment < (1u << 14), "sizeof frame state");
+            saved = result.arrayBytes | ((result.stackAlignment >> 4) << 20) | (result.addressed << 30);
             scratch->state[pending - 1] = OperatorState{used, result.calls, result.rowSizes};
         }
         scratch->operators[pending - 1].base = saved;
@@ -359,9 +364,12 @@ struct Parser {
         return typeAlignment(records, type);
     }
     void alignLocal(uint type, uint requested = 0) {
-        if (unevaluated || (requested <= 8 && objectAlignment(type) <= 8)) return;
-        result.arrayBytes = alignTo(result.arrayBytes, 16);
-        result.wideStack = 1;
+        if (unevaluated) return;
+        uint alignment = objectAlignment(type);
+        if (requested > alignment) alignment = requested;
+        if (alignment <= 8) return;
+        result.arrayBytes = alignTo(result.arrayBytes, alignment);
+        if (alignment > result.stackAlignment) result.stackAlignment = alignment;
     }
     // Resolve the same shape to the same type in declarations, calls and
     // local expressions. A body never mutates the file's shared type table.
@@ -1063,9 +1071,9 @@ struct Parser {
                             result.literalBytes -= ir[j].pc;
                         }
                     }
-                    result.arrayBytes = op.base & 0x3fffffffu;
+                    result.arrayBytes = op.base & 0xfffffu;
                     result.addressed = (op.base >> 30) & 1;
-                    result.wideStack = op.base >> 31;
+                    result.stackAlignment = ((op.base >> 20) & 1023) << 4;
                     OperatorState saved = scratch->state[pending];
                     used = saved.offset;
                     result.calls = saved.calls;
@@ -1158,9 +1166,12 @@ struct Parser {
     // their result buffers and argument copies separate until the next one.
     void callStorage(REF uint &used, uint bytes, uint type) {
         if (result.diag.error) return;
-        if (record(type) && recordTag(records, tagIndex(type)).alignment > 8) {
-            result.wideStack = 1;
-            used = alignTo(used, 16);
+        if (record(type)) {
+            uint alignment = recordTag(records, tagIndex(type)).alignment;
+            if (alignment > 8) {
+                if (alignment > result.stackAlignment) result.stackAlignment = alignment;
+                used = alignTo(used, alignment);
+            }
         }
         ir[result.ops - 1].pc = used;
         used += alignTo(bytes, 8);
@@ -3112,7 +3123,7 @@ struct Parser {
         if (d.error) { result.diag = d; return; }
         uint alignment = objectAlignment(type);
         if (!validAlignment(s.attrs.alignment, alignment)) { fail(BadAlignment); return; }
-        if (alignment > 8) fs[id].attrs.alignment.bytes = alignment;
+        if (alignment > 8 && alignment > s.attrs.alignment.bytes) fs[id].attrs.alignment.bytes = alignment;
         fs[id].type = type;
         fs[id].stride = s.stride;
         fs[id].extent = s.extent;
@@ -3361,13 +3372,16 @@ struct Parser {
         scratch->locals[var] = Local{name, type + Pointer, None, DynamicSize | slot, None, spec.storage == Register};
         if (live > result.locals) result.locals = live;
         if (slot + 1 > result.dynamicArrays) result.dynamicArrays = slot + 1;
-        // The compact AllocateArray encoding has 23 bits for a stride.
-        // Larger or runtime values use an explicit size calculation.
-        if (stride > 0x7fffffu || count != DeferredBound) {
+        // Large or runtime strides use an explicit size calculation.
+        if (stride > ArrayStrideMask || count != DeferredBound) {
             emit(MeasureArray, stride, slot, count == DeferredBound ? 0 : count);
             stride = 0;
         }
-        allocation = emit(AllocateArray, (zero ? ZeroAllocation : 0) | (stride << 8) | var, slot, allocation);
+        uint alignment = objectAlignment(type);
+        if (spec.alignment.bytes > alignment) alignment = spec.alignment.bytes;
+        uint flags = alignment > 16 ? alignmentShift(alignment) << ArrayAlignShift : 0;
+        if (zero) flags |= ZeroAllocation;
+        allocation = emit(AllocateArray, flags | (stride << 8) | var, slot, allocation);
     }
 
     void caseInterval(uint name, U64 low, U64 high) {
@@ -3695,7 +3709,7 @@ struct Parser {
             if (ir[limit].slot == AutoType) { inferredDeclaration(); return; }
             Op saved = resumeState();
             spec = DeclSpec{saved.kind, saved.arg, saved.slot};
-            spec.alignment = Alignment{saved.pc & 255, saved.pc >> 8};
+            spec.alignment = Alignment{saved.pc & 65535, saved.pc >> 16};
         } else {
             if (queries && !(allowDecl && (kind() == Static || kind() == Extern || automaticWord(kind()) ||
                                           attributeStart(kind()) || startsType(i)))) resolveQueries(i);
@@ -3760,7 +3774,7 @@ struct Parser {
             clauseItem(part, spec, symbol, resultType);
             if (result.diag.error || part == Case || part == Default) return;
             if (paused) {
-                suspend(Op{spec.type, spec.extent, spec.storage, spec.alignment.bytes | (spec.alignment.standard << 8)});
+                suspend(Op{spec.type, spec.extent, spec.storage, spec.alignment.bytes | (spec.alignment.standard << 16)});
                 return;
             }
             if (spec.type == None || !take(',')) return;

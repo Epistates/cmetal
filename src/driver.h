@@ -367,10 +367,12 @@ struct LibraryStorage {
     Buffer<uint> programImage;
     Buffer<uchar> sites;
     uint used = 0, count = 0, strings = 0, sections = 0;
+    size_t extraPadding = 0;
 
     void reset() {
         slices.clear();
         used = count = strings = sections = 0;
+        extraPadding = 0;
     }
 
     static size_t indexBound(size_t exports, size_t chars) {
@@ -404,7 +406,12 @@ struct LibraryStorage {
             total * sizeof(library::Name) > limit || (slices.size() + 1) * sizeof(library::Member) > limit)
             return false;
         size_t pieces = size_t(sections) + sectionCount(u);
-        if (link && (objectBound(length, pieces) > std::min<size_t>(limit, 0x7fffffffu) ||
+        // Each over-aligned contribution can introduce a gap inside its
+        // section and one before the section. Also cover header rounding.
+        size_t padding = extraPadding;
+        if (link && u.dataShift > 1)
+            padding += (size_t(8) << u.dataShift) * (2 * sectionCount(u) + 1);
+        if (link && (objectBound(length, pieces) + padding > std::min<size_t>(limit, 0x7fffffffu) ||
                      pieces * sizeof(partial::Fragment) > limit ||
                      total * sizeof(partial::Binding) > limit)) return false;
         size_t symbols = symbolStart(u) + size_t(locals) * 16;
@@ -427,6 +434,7 @@ struct LibraryStorage {
         slices.push_back({used, width, u.objectSize, uint(data + symbols), uint(data + start),
                           uint(data + start + u.stringSize), count, entries, 0, 0, uint(link)});
         sections = uint(pieces);
+        extraPadding = padding;
         used = uint(length);
         count = uint(total);
         strings = uint(chars);
@@ -443,7 +451,7 @@ struct LibraryStorage {
         uint entries = std::max(count, 1u);
         uint bytes = uint(indexBound(count, strings));
         if (link) {
-            bytes = std::max(bytes, uint(objectBound(used, sections)));
+            bytes = std::max(bytes, uint(objectBound(used, sections) + extraPadding));
             allocations += linkPlan.reserve(device, 1);
             allocations += bindings.reserve(device, entries);
             allocations += objects.reserve(device, slices.size());
@@ -1517,7 +1525,7 @@ public:
         const File &file = arena.files.data[slot];
         uint bytes = file.unit.textSize;
         for (uint j = 0; j < file.unit.customCount && j < MaxCustomSections; ++j)
-            if (file.sections[j].code) bytes += file.sections[j].size;
+            if (codeSection(file.sections[j])) bytes += file.sections[j].size;
         return bytes;
     }
 

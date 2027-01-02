@@ -523,7 +523,7 @@ struct Point moved(struct Point p, int dx) {
 
 Use nested braces for nested aggregates. Omitted elements are zero-initialized. Local initialization and assignment can also copy a whole struct of the same type, including its array fields. Passing a struct by value gives the callee its own copy. Pointer fields still refer to the same targets. Pass a pointer to the struct when the callee should update the original. A returned struct can be copied, passed to another function or read directly with `moved(p, 3).x`.
 
-Use `<stdalign.h>` to request power-of-two alignments through 16 bytes on an object or a member. The first member in this example raises both the alignment and the array stride of the record. The second declaration changes the address requirement of one buffer while keeping the element stride at one byte.
+Use `<stdalign.h>` to request power-of-two alignments through 4,096 bytes on an object or a member. Thread-local storage supports up to 16 bytes. The [extended alignment test](../tests/overalign.c) includes a 64-byte record member, variable-length arrays and a stack object aligned to 4 KiB. The first member in this example raises both the alignment and the array stride of the record. The second declaration changes the address requirement of one buffer while keeping the element stride at one byte.
 
 ```c
 #include <stdalign.h>

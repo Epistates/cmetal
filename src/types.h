@@ -229,6 +229,12 @@ inline uint typeAlignment(DEV const Records *r, uint type) {
     type = leafType(r, type);
     return record(type) ? recordTag(r, tagIndex(type)).alignment : typeSize(r, type) >> uint(complexType(type));
 }
+// Object and section alignments are validated powers of two.
+inline uint alignmentShift(uint bytes) {
+    uint shift = 0;
+    while (bytes > 1) { bytes >>= 1; ++shift; }
+    return shift;
+}
 inline bool validAlignment(Alignment requested, uint natural) {
     return !requested.standard || !requested.bytes || requested.bytes >= natural;
 }

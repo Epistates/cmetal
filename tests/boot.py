@@ -242,13 +242,13 @@ def addresses(cc, hosts, folder):
 #error wrong target
 #endif
 unsigned plus(unsigned);
-static unsigned char scratch[50000];
+_Alignas(4096) static unsigned char scratch[50000];
 struct __attribute__((packed)) Record {
     char tag;
     unsigned char *at;
     unsigned (*call)(unsigned);
 };
-static struct Record table = { 5, scratch + 49999, plus };
+_Alignas(256) static struct Record table = { 5, scratch + 49999, plus };
 __attribute__((weak)) unsigned plus(unsigned n) { return n - 1; }
 __attribute__((visibility("hidden"))) unsigned long address(void) {
     return (unsigned long)table.at;
@@ -266,6 +266,7 @@ unsigned long _start(unsigned long id, unsigned long cores) {
         run(*cc, "-O2", "--image-base", str(base), "--emit-elf", image, left, right)
         symbols, byname = check_elf(image, base)
         assert symbols["plus"][1] == 0x12 and symbols["address"][2] == 2
+        assert not symbols["scratch"][0] % 4096 and not symbols["table"][0] % 256
         address = symbols["scratch"][0] + 49999
         offset = symbols["table"][0] - base
         pointer, callback = struct.unpack_from("<QQ", image.read_bytes(), offset + 1)
@@ -273,7 +274,7 @@ unsigned long _start(unsigned long id, unsigned long cores) {
         if base < (1 << 36):
             for host in (hosts[0], hosts[-1]):
                 assert run(host, image).stdout == returns(1, address)
-    print("ok   strong and weak definitions, visibility, packed pointers and 48-bit image addresses")
+    print("ok   strong and weak definitions, visibility, aligned storage, packed pointers and 48-bit image addresses")
 
 
 def invalid_links(cc, folder):

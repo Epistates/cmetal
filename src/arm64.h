@@ -101,7 +101,8 @@ struct Arm64 {
     // An array may move SP between two references to the same local.
     // Preserve the initial frame base in callee-saved x19 in that case.
     uint frameBase() const { return body.dynamicArrays ? 19 : 31; }
-    uint linkBytes() const { return body.dynamicArrays ? 32 : body.calls != tails ? 16 : 0; }
+    bool realignFrame() const { return body.stackAlignment > 16; }
+    uint linkBytes() const { return body.dynamicArrays ? 32 : body.calls != tails || realignFrame() ? 16 : 0; }
     void store(uint reg, uint index) {
         word32(0xf9000000u | (frameBase() << 5) | (((outgoing / 8) + index) << 10) | reg);
     }
@@ -145,11 +146,22 @@ struct Arm64 {
     }
     uint arrays() const { return workBase - body.arrayBytes; }
     uint hiddenSlot() const { return body.locals + body.temps + body.dynamicArrays + body.rowSizes; }
-    void address(uint reg, uint offset) {
+    void addressFrom(uint reg, uint base, uint offset) {
         if (offset >> 12) {
-            word32(0x91400000u | (frameBase() << 5) | ((offset >> 12) << 10) | reg);
+            word32(0x91400000u | (base << 5) | ((offset >> 12) << 10) | reg);
             if (offset & 4095) word32(0x91000000u | ((offset & 4095) << 10) | (reg << 5) | reg);
-        } else word32(0x91000000u | (frameBase() << 5) | (offset << 10) | reg);
+        } else word32(0x91000000u | (base << 5) | (offset << 10) | reg);
+    }
+    void address(uint reg, uint offset) { addressFrom(reg, frameBase(), offset); }
+    // Rounding SP down makes its distance from the caller variable.
+    // The frame record stays at a fixed offset from the incoming SP.
+    void incomingAddress(uint reg, uint offset) {
+        if (realignFrame()) addressFrom(reg, 29, linkBytes() + offset);
+        else address(reg, frame + linkBytes() + offset);
+    }
+    void roundDown(uint destReg, uint srcReg, uint shift) {
+        // AND Xd, Xn, #-(1 << shift), a single run of 64 - shift set bits.
+        word32(0x92400000u | ((64 - shift) << 16) | ((63 - shift) << 10) | (srcReg << 5) | destReg);
     }
     bool stacked(uint slot) const { return slot >= 7; }
     uint dest(uint slot) const { return stacked(slot) ? 15 : 8 + slot; }
@@ -585,14 +597,17 @@ struct Arm64 {
             if (indirectValue(t) || isVolatile(t) || a.reg == 8 ||
                 (a.fp && (!optimized || f.arity > 8))) body.addressed = 1;
             if (indirectValue(t) && a.words) {
-                bool wide = typeAlignment(records, t) > 8;
-                if (wide) workBase = alignTo(workBase, 16);
-                if (a.reg != 8 || (a.fp && wide)) workBase += alignTo(typeSize(records, t), 8);
+                uint alignment = typeAlignment(records, t);
+                if (alignment > 8) {
+                    workBase = alignTo(workBase, alignment);
+                    if (alignment > body.stackAlignment) body.stackAlignment = alignment;
+                }
+                if (a.reg != 8 || (a.fp && alignment > 8)) workBase += alignTo(typeSize(records, t), 8);
             }
         }
-        if (body.wideStack) {
-            workBase = alignTo(workBase, 16);
-            body.arrayBytes = alignTo(body.arrayBytes, 16);
+        if (body.stackAlignment) {
+            workBase = alignTo(workBase, body.stackAlignment);
+            body.arrayBytes = alignTo(body.arrayBytes, body.stackAlignment);
         }
         workBase += body.arrayBytes;
         // A live complex scalar or short vector needs at most 16 bytes.
@@ -601,7 +616,7 @@ struct Arm64 {
         scratch += 16 * pairs;
         if (stackLocals() || body.locals > 8 || body.temps > 7 || body.arrayBytes || indirectResult)
             frame = alignTo(workBase + scratch, 16);
-        firstVarArg = frame + linkBytes() + alignTo(plan.bytes, 8);
+        firstVarArg = alignTo(plan.bytes, 8);
         if (body.dynamicArrays) word32(0xf81f0ff3u); // str x19, [sp, #-16]!
         if (linkBytes()) {
             word32(0xa9bf7bfdu); // stp x29, x30, [sp, #-16]!
@@ -616,6 +631,12 @@ struct Arm64 {
             word32(0x54ffffa1u); // b.ne .-12
         }
         if (frame & 4095) word32(0xd10003ffu | ((frame & 4095) << 10));
+        if (realignFrame()) {
+            // Include alignment slack in the 4 KiB probing guarantee.
+            if ((frame & 4095) + body.stackAlignment > 4096) word32(0xf90003ffu); // str xzr, [sp]
+            word32(0x910003f0u); // mov x16, sp
+            roundDown(31, 16, alignmentShift(body.stackAlignment));
+        }
         if (body.dynamicArrays) word32(0x910003f3u); // mov x19, sp
         if (indirectResult) store(8, hiddenSlot());
         preserveLocals(false);
@@ -643,12 +664,12 @@ struct Arm64 {
             uint t = f.types[j];
             Argument a = args.next(records, t);
             uint source = a.reg;
-            bool wide = indirectValue(t) && a.words && typeAlignment(records, t) > 8;
-            if (wide) paramBase = alignTo(paramBase, 16);
+            uint alignment = indirectValue(t) && a.words ? typeAlignment(records, t) : 0;
+            if (alignment > 8) paramBase = alignTo(paramBase, alignment);
             if (a.reg == 8) {
-                address(16, frame + linkBytes() + a.offset);
+                incomingAddress(16, a.offset);
                 if (!indirectValue(t) || !a.words) readMemory(indirectValue(t) ? 3 : loadMode(t), 16, 16);
-                else if (a.fp && wide) {
+                else if (a.fp && alignment > 8) {
                     // Darwin packs spilled HFAs by component alignment.
                     // Give the callee an explicitly aligned private object.
                     uint bytes = typeSize(records, t);
@@ -690,7 +711,7 @@ struct Arm64 {
     }
     void restoreFrame() {
         preserveLocals(true);
-        if (body.dynamicArrays) word32(0x910003bfu); // mov sp, x29
+        if (body.dynamicArrays || realignFrame()) word32(0x910003bfu); // mov sp, x29
         else {
             if (frame & 4095) word32(0x910003ffu | ((frame & 4095) << 10));
             if (frame >> 12) word32(0x914003ffu | ((frame >> 12) << 10));
@@ -733,11 +754,21 @@ struct Arm64 {
     void allocateArray(Op op) {
         // A row with a runtime stride has already been measured in
         // full. Round only the allocation, keeping sizeof exact.
-        uint stride = (op.arg & ~ZeroAllocation) >> 8;
+        uint stride = (op.arg >> 8) & ArrayStrideMask;
         if (stride) measureArray(op.slot, stride, 0);
         else load(15, sizeSlot(op.slot));
-        word32(0x91003defu); // add x15, x15, #15
-        word32(0x927cedefu); // and x15, x15, #-16
+        uint shift = (op.arg & ~ZeroAllocation) >> ArrayAlignShift;
+        if (shift) {
+            // Round the array's address, accounting for the outgoing
+            // area and any preceding variable-length allocation.
+            word32(0x910003f0u | (outgoing << 10)); // add x16, sp, #outgoing
+            word32(0xcb0f020fu); // sub x15, x16, x15
+            roundDown(15, 15, shift);
+            word32(0xcb0f020fu); // sub x15, x16, x15
+        } else {
+            word32(0x91003defu); // add x15, x15, #15
+            roundDown(15, 15, 4);
+        }
         if (op.arg & ZeroAllocation) {
             // C23 empty initialization also probes the stack. Clear every
             // new 16-byte chunk above the outgoing argument area once.
@@ -1999,7 +2030,7 @@ struct Arm64 {
                     writeMemory(3, 31, 15, op.pc);
                 } else pass(op.slot, op.arg, Argument{8, op.pc, argumentWords(records, op.arg), 0});
                 return;
-            case FirstVarArg: address(d, firstVarArg); break;
+            case FirstVarArg: incomingAddress(d, firstVarArg); break;
             case ReadVarArg: {
                 uint list = read(op.slot, 15);
                 uint words = argumentWords(records, op.arg);

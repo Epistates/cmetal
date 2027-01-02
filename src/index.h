@@ -1161,7 +1161,9 @@ inline void declarations(DEV Unit *u, DEV const uchar *src, DEV const Chunk *chu
             if (fs[k].block) fs[k].inlineOnly = fs[fs[k].owner].inlineOnly;
             if (fs[k].storage == Tentative && fs[k].extent == None) fs[k].extent = 1;
             if (definedHere(fs[k])) {
-                if (fs[k].attrs.alignment.bytes > 8 || typeAlignment(records, fs[k].type) > 8) u->wideData = 1;
+                // Keep natural record alignment on the symbol for data layout.
+                uint align = typeAlignment(records, fs[k].type);
+                if (align > 8 && align > fs[k].attrs.alignment.bytes) fs[k].attrs.alignment.bytes = align;
                 ++u->objects;
                 u->localCount += fs[k].local;
             }

@@ -44,7 +44,7 @@ enum : uint {
     MaxBatchFiles = 2048, WorkersPerChunk = 2, MaxParsers = 4096,
     // Only active designated initializers need a byte map. An unrelated
     // large fixed buffer or a finished initializer consumes no map space.
-    MaxArrayBytes = 512 << 10, MaxSparseBytes = 64 << 10,
+    MaxArrayBytes = 512 << 10, MaxSparseBytes = 64 << 10, MaxAlignment = 4096,
     MaxCallBytes = 1 << 20, MaxAsmWords = 64
 };
 
@@ -72,7 +72,7 @@ enum Error : uint {
     BadAlignment, BadAttribute, AttributeConflict, BadSection, SectionLimit, BadWeak, BadAlias, AliasCycle,
     BadAsm, BadAsmConstraint, BadAsmOperand, BadAsmClobber, BadAsmInstruction, AsmLimit, BadAsmDefinition,
     BadLabelPointer, MissingLabelAddress, UnknownLabelAddress, BadThreadStorage, ThreadMismatch, BadStmtExpr, StmtExprContext,
-    BadEnumBase, FixedEnumRange
+    BadEnumBase, FixedEnumRange, ThreadAlignment
 };
 
 struct Diagnostic {
@@ -93,7 +93,7 @@ struct Unit {
     uint customCount, customBytes, customRelocs, subsections;
     uint initCount, finalizers, unalignedFixups;
     uint debugBudget, debugBytes, debugRelocs;
-    uint runtimeHelpers, helperSymbols[HelperCount], wideData;
+    uint runtimeHelpers, helperSymbols[HelperCount], dataShift; // log2 of section alignment above 8 bytes
     uint prototypes; // first file-scope declaration with unevaluated bounds
 };
 
@@ -118,9 +118,11 @@ struct DebugLayout {
 
 enum : uint { MaxCustomSections = 32, SegmentText = 1, SegmentData, SegmentConst };
 struct CustomSection {
-    uint name[4], segment, code;
+    uint name[4], segment, alignment;
     uint size, offset, relocs, firstReloc;
 };
+// Named instructions have 4-byte alignment. Named data starts at 8.
+inline bool codeSection(CustomSection s) { return s.alignment == 4; }
 
 // All offsets count elements of their respective typed buffers. Tokens,
 // initializers and relocations use compact source offsets. The actual
@@ -523,7 +525,7 @@ struct Body {
     uint ops, locals, temps, calls, words, relocs, references, tailCalls, folds, deadStores;
     uint textOffset, firstReloc, symbol, stringOffset, used;
     uint addressed, arrayBytes, literals, literalBytes, firstLiteral, literalOffset, functionName;
-    uint section, dataOffset, initialCount, dynamicArrays, rowSizes, wideStack;
+    uint section, dataOffset, initialCount, dynamicArrays, rowSizes, stackAlignment;
     uint rows, lineOffset, infoOffset, debugIndex;
     uint inlineCount, originInfo, infoIndex;
     uint leaf; // number of temporary slots and operations in the immutable inline sequence

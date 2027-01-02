@@ -277,7 +277,7 @@ inline void writeUnit(DEV uint *out, DEV uint *sec, Unit u, DebugLayout d, Sourc
     if (u.textSize) writeRange(ranges, r, d.ranges, 1, 0, u.textSize);
     for (uint i = 0; i < u.customCount; ++i) {
         CustomSection c = sections[i];
-        if (c.code && c.size) writeRange(ranges, r, d.ranges, firstSection + i, custom + c.offset, c.size);
+        if (codeSection(c) && c.size) writeRange(ranges, r, d.ranges, firstSection + i, custom + c.offset, c.size);
     }
     ranges.address(0); ranges.address(0);
     for (uint i = totalSize(d); i < u.debugBytes; ++i) data[i] = 0;

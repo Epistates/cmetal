@@ -271,6 +271,65 @@ def inspect_relocatable(obj):
     return sections, names[:public], names[public:imports], names[imports:]
 
 
+def overaligned_sections():
+    import struct
+    # Force a gap larger than the partial linker's copy group. Check
+    # initialized data, custom sections, BSS and an aligned object with
+    # internal padding in the same translation unit.
+    left = source("lead.c", r"""
+int head __attribute__((section("__DATA,__wide"))) = 11;
+int seed = 12;
+int first;
+""")
+    right = source("aligned.c", r"""
+#include <stdalign.h>
+int tail __attribute__((aligned(4096), section("__DATA,__wide"))) = 13;
+int middle = 14;
+alignas(4096) int after = 15;
+int end = 16;
+alignas(1024) int last;
+alignas(64) const short item = 17;
+""")
+    main = source("entry.c", r"""
+#include <stdint.h>
+extern int head, seed, first, tail, middle, after, end, last;
+extern const short item;
+int main(void) {
+    if (((uintptr_t)&tail | (uintptr_t)&after) & 4095) return 1;
+    if ((uintptr_t)&last % 1024 || (uintptr_t)&item % 64) return 2;
+    if (first || last || head!=11 || seed!=12 || tail!=13) return 3;
+    return middle!=14 || after!=15 || end!=16 || item!=17;
+}
+""")
+    target = Path("assembled.o")
+    for level in ("-O0", "-O3"):
+        run(*CC, level, "-g", "-r", "--batch-size", "1", left, right, "-o", target)
+        data = target.read_bytes()
+        sections, _, _, _ = inspect_relocatable(data)
+        start, length, shift = sections[b"__DATA", b"__wide"]
+        base = struct.unpack_from("<Q", data, 32 + 40)[0]
+        assert shift == 12 and not (base + start) % 4096 and length >= 4100
+        assert not any(data[base+start+4:base+start+4096])
+        assert struct.unpack_from("<I", data, base + start + 4096)[0] == 13
+        run(*CLANG, main, target, "-o", "placed")
+        run("./placed")
+        run(*CC, level, "-fuse-ld=metal", left, right, main, "-o", "placed")
+        run("./placed")
+    # Keep one large alignment from consuming the file budget of all
+    # 32 independent sections. Include an interior gap.
+    fields = ["_Alignas(4096) int value = 1;"]
+    for i in range(32):
+        align = "aligned(1024)," if i == 13 else ""
+        fields.append(f'int v{i} __attribute__(({align}section("__DATA,__v{i}"))) = {i+1};')
+    run(*CC, "-std=c11", "-r", source("sections.c", "\n".join(fields)),
+        source("sentinel.c", "int sentinel = 1;"), "-o", target)
+    data = target.read_bytes()
+    sections, _, _, _ = inspect_relocatable(data)
+    assert len(data) < 65536 and sections[b"__DATA", b"__v13"][2] == 10
+    assert sections[b"__DATA", b"__v14"][2] == 4
+    print("ok   4 KiB section boundaries and zeroed partial link gaps through both linkers")
+
+
 def relocatable_objects():
     # Each input has distinct private symbols with identical names. Cross
     # references also cover the GOT, TLV descriptors, pointer addends,

@@ -8,19 +8,20 @@ namespace mc {
 // virtual addresses and symbols but occupies no space in the file.
 enum : uint { HeaderBytes = 32 + 152 + 24 + 24 + 80, LabelBytes = 14 };
 inline uint aligned(uint n) { return (n + 7u) & ~7u; }
-// A translation unit that stores a 16-byte object must preserve its
-// address both in the file and after the linker moves a whole section.
-inline uint storageBoundary(Unit u, uint n) { return alignTo(n, 8u << u.wideData); }
+// Carry the largest object boundary through the file and section layout.
+// Within a section only the object requesting extra alignment needs padding.
+inline uint storageBoundary(Unit u, uint n) { return alignTo(n, 8u << u.dataShift); }
+inline uint storageSize(Unit u, uint n) { return alignTo(n, u.dataShift ? 16u : 8u); }
 inline uint constSize(Unit u) { return u.constBytes + u.literalBytes; }
 inline uint constAddr(Unit u) { return storageBoundary(u, u.textSize); }
 inline uint dataAddr(Unit u) { return constAddr(u) + storageBoundary(u, constSize(u)); }
-inline uint customAddr(Unit u) { return dataAddr(u) + u.dataBytes; }
+inline uint customAddr(Unit u) { return dataAddr(u) + storageBoundary(u, u.dataBytes); }
 inline uint initAddr(Unit u) { return customAddr(u) + u.customBytes; }
 inline uint tlvAddr(Unit u) { return initAddr(u) + storageBoundary(u, 8 * u.initCount); }
 inline uint tlvDataAddr(Unit u) { return tlvAddr(u) + storageBoundary(u, 24 * u.tlvCount); }
-inline uint debugAddr(Unit u) { return tlvDataAddr(u) + u.tlvData; }
+inline uint debugAddr(Unit u) { return tlvDataAddr(u) + storageBoundary(u, u.tlvData); }
 inline uint bssAddr(Unit u) { return debugAddr(u) + u.debugBytes; }
-inline uint tlvBssAddr(Unit u) { return bssAddr(u) + u.bssBytes; }
+inline uint tlvBssAddr(Unit u) { return bssAddr(u) + storageBoundary(u, u.bssBytes); }
 inline uint firstNamedSection(Unit u) { return 2 + uint(constSize(u) != 0) + uint(u.dataBytes != 0); }
 inline uint tlvSection(Unit u) { return firstNamedSection(u) + u.customCount + uint(u.initCount != 0); }
 inline uint sectionCount(Unit u) {
@@ -54,8 +55,8 @@ inline uint objectCapacity(Unit u) {
     // for a weak definition or a TLS template also has a declarator.
     // A TLS name token covers two descriptor relocations.
     uint labels = u.size / 2;
-    // Each extra section needs a descriptor and up to three padding words.
-    // Allow eight extra bytes each for command, text, constant and debug padding.
+    // Reserve ordinary 16-byte section padding up front. Extended gaps
+    // use the available file budget, checked before any writes in finishLayout.
     // A wide string can expand each source byte into a four-byte unit.
     // Its prefix and quotes cover the terminator and alignment allowance.
     // Four compiler-rt imports, an initializer section with up to eight
@@ -172,7 +173,7 @@ MC_NOINLINE inline void header(DEV uint *out, Unit u, uint locals, uint exports,
         data[8] = constAddr(u);
         data[10] = constSize(u);
         data[12] = start + constAddr(u);
-        data[13] = 3 + u.wideData;
+        data[13] = 3 + u.dataShift;
         version += 20;
     }
     if (u.dataBytes) {
@@ -182,7 +183,7 @@ MC_NOINLINE inline void header(DEV uint *out, Unit u, uint locals, uint exports,
         data[8] = dataAddr(u);
         data[10] = u.dataBytes;
         data[12] = start + dataAddr(u);
-        data[13] = 3 + u.wideData;
+        data[13] = 3 + u.dataShift;
         data[14] = u.dataRelocs ? dataRelocStart(u) : 0;
         data[15] = u.dataRelocs;
         version += 20;
@@ -201,11 +202,12 @@ MC_NOINLINE inline void header(DEV uint *out, Unit u, uint locals, uint exports,
         data[8] = customAddr(u) + s.offset;
         data[10] = s.size;
         data[12] = start + data[8];
-        data[13] = s.code ? 2 : 3 + u.wideData;
+        data[13] = alignmentShift(s.alignment);
         data[14] = s.relocs ? customRelocStart(u) + 8 * s.firstReloc : 0;
         data[15] = s.relocs;
-        if (s.code) data[16] = 0x80000400u;
-        for (uint k = s.size; k < storageBoundary(u, s.size); k += 4) out[(data[12] + k) / 4] = 0;
+        if (codeSection(s)) data[16] = 0x80000400u;
+        uint end = j + 1 == u.customCount ? u.customBytes : sections[j + 1].offset;
+        for (uint k = s.size; k < end - s.offset; k += 4) out[(data[12] + k) / 4] = 0;
         version += 20;
     }
     if (u.initCount) {
@@ -230,7 +232,7 @@ MC_NOINLINE inline void header(DEV uint *out, Unit u, uint locals, uint exports,
         version += 20;
     }
     if (u.tlvData) {
-        threadSection(version, "__thread_data", 0x11, tlvDataAddr(u), u.tlvData, start, 3 + u.wideData,
+        threadSection(version, "__thread_data", 0x11, tlvDataAddr(u), u.tlvData, start, u.dataShift ? 4 : 3,
                       u.tlvRelocs, tlvDataRelocStart(u));
         version += 20;
     }
@@ -245,12 +247,12 @@ MC_NOINLINE inline void header(DEV uint *out, Unit u, uint locals, uint exports,
         data[4] = 0x41445f5fu; data[5] = 0x4154u;
         data[8] = bssAddr(u);
         data[10] = u.bssBytes;
-        data[13] = 3 + u.wideData;
+        data[13] = 3 + u.dataShift;
         data[16] = 1; // S_ZEROFILL
         version += 20;
     }
     if (u.tlvBss) {
-        threadSection(version, "__thread_bss", 0x12, tlvBssAddr(u), u.tlvBss, start, 3 + u.wideData, 0, 0);
+        threadSection(version, "__thread_bss", 0x12, tlvBssAddr(u), u.tlvBss, start, u.dataShift ? 4 : 3, 0, 0);
         version += 20;
     }
     version[0] = 0x32;
@@ -276,6 +278,8 @@ MC_NOINLINE inline void header(DEV uint *out, Unit u, uint locals, uint exports,
     DEV uchar *bytes = reinterpret_cast<DEV uchar *>(out);
     for (uint i = u.textSize; i < constAddr(u); ++i) bytes[start + i] = 0;
     for (uint i = constAddr(u) + constSize(u); i < dataAddr(u); ++i) bytes[start + i] = 0;
+    for (uint i = dataAddr(u) + u.dataBytes; i < customAddr(u); ++i) bytes[start + i] = 0;
+    for (uint i = tlvDataAddr(u) + u.tlvData; i < debugAddr(u); ++i) bytes[start + i] = 0;
     bytes[stringStart(u)] = 0;
     for (uint i = stringStart(u) + u.stringSize; i < u.objectSize; ++i) bytes[i] = 0;
     uint nameOffset = u.stringSize;
@@ -299,6 +303,14 @@ inline void importSymbol(REF Unit &u, DEV const Symbol *fs, DEV Body *bodies,
     bodies[target].symbol = u.symbolCount++;
     bodies[target].stringOffset = u.stringSize;
     u.stringSize += linkerBytes(fs[target], ts);
+}
+
+// The packing worker owns the bytes before its symbol as well as the
+// symbol itself. Record their combined size in the object's storage count.
+inline uint reserveStorage(DEV Body &b, uint start, uint size, uint alignment) {
+    b.dataOffset = alignment > 16 ? alignTo(start, alignment) : start;
+    b.arrayBytes = b.dataOffset - start + size;
+    return b.dataOffset + size;
 }
 
 inline bool reserveData(REF Unit &u, Symbol f, DEV Body &b, DEV const Token *ts,
@@ -333,20 +345,18 @@ inline bool reserveData(REF Unit &u, Symbol f, DEV Body &b, DEV const Token *ts,
             b.literalBytes += width * stringExtent(ts, at) + width - 1;
         }
     }
-    uint bytes = storageBoundary(u, storageBytes(f));
+    uint bytes = storageSize(u, storageBytes(f)), alignment = f.attrs.alignment.bytes;
     if (f.attrs.flags & ThreadStorage) {
         // An object has no text. Use its text offset for the descriptor
         // and its data offset for the template copied by the runtime.
         b.textOffset = 24 * u.tlvCount++;
         if (zero) {
             b.section = ZeroFill;
-            b.dataOffset = u.tlvBss;
-            u.tlvBss += bytes;
+            u.tlvBss = reserveStorage(b, u.tlvBss, bytes, alignment);
         } else {
             b.section = Writable;
-            b.dataOffset = u.tlvData;
             b.firstReloc = u.tlvRelocs;
-            u.tlvData += bytes;
+            u.tlvData = reserveStorage(b, u.tlvData, bytes, alignment);
             u.tlvRelocs += relocs;
         }
     } else if (f.attrs.section) {
@@ -354,24 +364,21 @@ inline bool reserveData(REF Unit &u, Symbol f, DEV Body &b, DEV const Token *ts,
         // zerofill companion for an arbitrary user section.
         DEV CustomSection &s = sections[f.attrs.section - 1];
         b.section = Writable;
-        b.dataOffset = s.size;
         b.firstReloc = s.relocs;
-        s.size += bytes;
+        if (alignment > s.alignment) s.alignment = alignment;
+        s.size = reserveStorage(b, s.size, bytes, alignment);
         s.relocs += relocs;
-        namedBytes += bytes;
+        namedBytes += b.arrayBytes;
     } else if (isConst(f.type) && !isVolatile(f.type) && !relocs) {
         b.section = ReadOnly;
-        b.dataOffset = u.constBytes;
-        u.constBytes += bytes;
+        u.constBytes = reserveStorage(b, u.constBytes, bytes, alignment);
     } else if (zero) {
         b.section = ZeroFill;
-        b.dataOffset = u.bssBytes;
-        u.bssBytes += bytes;
+        u.bssBytes = reserveStorage(b, u.bssBytes, bytes, alignment);
     } else {
         b.section = Writable;
-        b.dataOffset = u.dataBytes;
         b.firstReloc = u.dataRelocs;
-        u.dataBytes += bytes;
+        u.dataBytes = reserveStorage(b, u.dataBytes, bytes, alignment);
         u.dataRelocs += relocs;
     }
     return u.constBytes + u.dataBytes + namedBytes + 24 * u.tlvCount + u.tlvData <= fileDataLimit(u.size)
@@ -518,8 +525,14 @@ inline void layout(DEV Unit *unit, DEV const Symbol *fs, DEV Body *bodies,
     for (uint i = 0; i < u.symbols; ++i) {
         Diagnostic d = bodies[i].diag;
         if (d.error && (!u.diag.error || d.pos < u.diag.pos)) u.diag = d;
-        // A block static's typeof may have become a vector in its body.
-        if (fs[i].block && fs[i].attrs.alignment.bytes > 8) u.wideData = 1;
+        // A block static's final type is available only after its body.
+        uint alignment = fs[i].attrs.alignment.bytes;
+        if (alignment > 16 && (fs[i].attrs.flags & ThreadStorage)) {
+            unit->diag = issue(ts[fs[i].name], ThreadAlignment);
+            return;
+        }
+        if (alignment > (8u << u.dataShift) && fs[i].storage && definedHere(fs[i]))
+            u.dataShift = alignmentShift(alignment) - 3;
         // Block statics can be the only reference to the enclosing name.
         // Transfer their requests here, after all initializer workers finish.
         if (bodies[i].used && fs[i].block && bodies[i].functionName) {
@@ -615,12 +628,16 @@ inline void layout(DEV Unit *unit, DEV const Symbol *fs, DEV Body *bodies,
     }
     for (uint j = 0; j < u.customCount; ++j) {
         DEV CustomSection &s = sections[j];
-        s.offset = u.customBytes;
+        // A page-aligned object does not force a page of padding for
+        // every unrelated named section in the same file.
+        if (s.alignment == 8 && u.dataShift) s.alignment = 16;
+        s.offset = alignTo(u.customBytes, s.alignment);
         s.firstReloc = u.customRelocs;
-        if (s.code && s.size) ++debug.ranges;
-        u.customBytes += storageBoundary(u, s.size);
+        if (codeSection(s) && s.size) ++debug.ranges;
+        u.customBytes = s.offset + storageSize(u, s.size);
         u.customRelocs += s.relocs;
     }
+    u.customBytes = storageBoundary(u, u.customBytes);
     if (debug.functions) {
         debug.ranges += uint(u.textSize != 0);
         ++debug.infoBytes; // end of CU children
@@ -695,7 +712,8 @@ inline void packStorage(Unit u, Symbol f, Body b, DEV const uchar *src, DEV cons
     }
     DEV uchar *data = reinterpret_cast<DEV uchar *>(out) + headerBytes(u) + base + b.dataOffset;
     uint size = storageBytes(f);
-    for (uint k = 0; k < storageBoundary(u, size); ++k) data[k] = 0;
+    DEV uchar *first = data - (b.arrayBytes - storageSize(u, size));
+    for (uint k = 0; k < b.arrayBytes; ++k) first[k] = 0;
     if (!f.init) return;
     uint next = b.firstReloc, literal = b.firstLiteral, offset = b.literalOffset;
     for (uint j = 0; j < b.initialCount; ++j) {
@@ -852,7 +870,7 @@ inline void pack(Unit u, DEV const uchar *src, DEV const Token *ts,
     } else if (custom) {
         CustomSection s = sections[custom - 1];
         section = firstNamedSection(u) + custom - 1;
-        address = customAddr(u) + s.offset + (s.code ? location.textOffset : location.dataOffset);
+        address = customAddr(u) + s.offset + (codeSection(s) ? location.textOffset : location.dataOffset);
     } else if (location.section == ReadOnly) {
         section = 2;
         address = constAddr(u) + location.dataOffset;

@@ -140,7 +140,8 @@ MC_NOINLINE inline Diagnostic typeConstant(DEV Records *r, DEV const uchar *src,
     if (stop != None) {
         if (i != stop || pointerOrNull(result.type) || floating(result.type)) return issue(ts[start], BadAssertion);
         if (alignment) {
-            if (result.high || result.low > 16 || (result.low & (result.low - 1))) return issue(ts[start], BadAlignment);
+            if (result.high || result.low > MaxAlignment || (result.low & (result.low - 1)))
+                return issue(ts[start], BadAlignment);
         } else if (!result.truth()) return issue(ts[start], AssertionFailed);
     } else if (field) {
         if (result.high || result.low > 64) return issue(ts[start], BadBitField);

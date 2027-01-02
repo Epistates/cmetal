@@ -63,7 +63,8 @@ inline const char *message(uint error) {
         case StmtExprContext: return "statement expression is unsupported in this context";
         case BadAutoType: return "expected one initialized variable with C23 auto or GNU __auto_type";
         case BadRange: return "expected an ascending GNU range of scalar array elements";
-        case BadAlignment: return "invalid alignment (expected a power of two through 16 bytes)";
+        case BadAlignment: return "invalid alignment (expected a power of two through 4096 bytes)";
+        case ThreadAlignment: return "invalid alignment for thread-local storage (maximum 16 bytes)";
         case BadAttribute: return "unsupported or malformed declaration attribute";
         case BadLinkLabel: return "invalid assembler label on declaration";
         case AttributeConflict: return "conflicting declaration attributes";

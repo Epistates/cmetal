@@ -564,3 +564,32 @@ typedef short D __attribute__((neon_vector_type(4)));
 def alignment_abi():
     mixed_calls("alignment")
     print("ok   16-byte static and automatic storage, integer and HFA spills and variadic calls in nine mixed builds")
+
+
+def extended_alignment():
+    mixed_calls("overalign")
+    # An earlier VLA and the caller's outgoing area can each displace
+    # SP from the alignment requested for a later dynamic object.
+    unit = source("aligned-vla.c", r"""
+#include <stdint.h>
+int many(int a,int b,int c,int d,int e,int f,int g,int h,int i,int j) {
+    return a+b+c+d+e+f+g+h+i+j;
+}
+int test(int n) {
+    int a[n];
+    a[0] = n;
+    for (int k = n; k > 0; k -= 127) {
+        alignas(1024) unsigned char data[k] = {};
+        if ((uintptr_t)data % 1024 || sizeof data != k || a[0] != n) return 1;
+        for (int i = 0; i < k; ++i) if (data[i]) return 2;
+        data[k-1] = 91;
+        if (many(1,2,3,4,5,6,7,8,9,10)!=55 || data[k-1]!=91) return 3;
+    }
+    return 0;
+}
+int main(void) { return test(1) || test(33) || test(8237); }
+""")
+    for opt in ("-O0", "-O3"):
+        run(*CC, "-std=c23", opt, "-fuse-ld=metal", unit, "-o", "aligned-vla")
+        run("./aligned-vla")
+    print("ok   extended alignment, realigned frames, stack arguments, variadics and variable arrays")

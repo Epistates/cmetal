@@ -164,7 +164,14 @@ inline void layout(REF Plan &p, DEV const Member *members, DEV const uchar *data
     uint symbols = p.locals + p.exports + p.imports;
     if (symbols > (1u << 24)) { p.error = TooLarge; return; }
 
-    uint header = headerSize(p.sections), pos = 0, fileBytes = 0;
+    uint alignment = 16;
+    for (uint i = 1; i <= p.sections; ++i) {
+        uint boundary = 1u << out[sectionIndex(i) + 13];
+        if (boundary > alignment) alignment = boundary;
+    }
+    uint header = alignTo(headerSize(p.sections), alignment), pos = 0, fileBytes = 0;
+    if (header > p.capacity) { p.error = TooLarge; return; }
+    for (uint i = bound / 4; i < header / 4; ++i) out[i] = 0;
     DEV uchar *bytes = reinterpret_cast<DEV uchar *>(out);
     for (uint i = 1; i <= p.sections; ++i) {
         DEV uint *s = out + sectionIndex(i);
@@ -271,7 +278,7 @@ inline void copy(DEV const Plan *p, DEV const Member *members, DEV const uchar *
         if (zeroFill(src[16])) continue;
         Fragment f = fragments[origin.first + j];
         uint dst = out[sectionIndex(f.section) + 12] + f.start;
-        if (lane < f.padding) dest[dst - f.padding + lane] = 0;
+        for (uint k = lane; k < f.padding; k += Width) dest[dst - f.padding + k] = 0;
         for (uint k = lane; k < src[10]; k += Width)
             dest[dst + k] = bytes[src[12] + k];
     }
