@@ -10,7 +10,7 @@ Run commands from the project root.
 - [Use Arm NEON vectors](#use-arm-neon-vectors)
 - [Use Arm64 assembly](#use-arm64-assembly)
 - [Keep a separate value in each thread](#keep-a-separate-value-in-each-thread)
-- [Integer atomics](#integer-atomics)
+- [Atomic objects](#atomic-objects)
 - [Select an expression by type](#select-an-expression-by-type)
 - [Work with text](#work-with-text)
 - [Use a variable number of arguments](#use-a-variable-number-of-arguments)
@@ -140,7 +140,7 @@ Include `<threads.h>` to start an `int (*)(void *)` worker with `thrd_create` an
 
 The implementation consists of [header-only adapters](../src/thread_headers.h) over Darwin pthreads. Deadline arguments use absolute `TIME_UTC` time. The mutex representation belongs to this header, so use the same declarations in every translation unit that shares a lock. The wrappers have internal linkage and their function addresses can differ between files.
 
-## Integer atomics
+## Atomic objects
 
 `<stdatomic.h>` supports naturally aligned integer objects from 8 to 64 bits, including `atomic_bool` and `atomic_flag`. Both `_Atomic int` and `_Atomic(int)` declare an atomic integer. Loads, stores, exchange, compare-exchange, integer fetch operations and fences generate arm64 instructions directly. All orders use sequentially consistent instructions. Weak compare-exchange retries a lost reservation just like the strong operation.
 

@@ -3,6 +3,11 @@
 ## Unreleased
 
 - Compile [independent in-memory sources](docs/sdk.md#independent-inputs) in C or Swift. Each input gets its own object or diagnostic, with optional function facts and shared work counts.
+- Extend the [C23 subset](docs/language.md#use-c23) with scalar and aggregate `constexpr` objects, constant structure members, fixed enum types, empty initializers, unnamed parameters, labels before declarations and standard attribute queries.
+- Implement [C11 atomic pointers and small atomic records](docs/examples.md#atomic-objects) on arm64. C11 pointer updates count elements. GNU built-ins on ordinary pointers count bytes.
+- Support alignment through 4,096 bytes for objects and members, including stack allocations and partial links. Thread-local storage retains its 16 byte maximum.
+- Preserve logical file names and line numbers from `#line` in diagnostics and debug information. Classify real floating point values and compare unordered operands from their IEEE representations.
+- Add a [portable GPUCC comparison](docs/testing.md#test-real-c-projects) with 260 pinned programs and mixed Clang calls.
 - Add [`-O3`](docs/guide.md#inline-across-source-files) with loop rotation, another pass over constants after inlining and cross-file inlining for executables built from C sources. `-O1` remains the default.
 - Add [`--facts`](docs/guide.md#inspect-function-output) to report function sizes, optimization counts and direct branch targets as JSON Lines in the CLI, worker and SDK.
 - Keep scalar floating point operands and results in arm64 registers across eligible operations. Preserve each rounding step, including conversions between precisions.

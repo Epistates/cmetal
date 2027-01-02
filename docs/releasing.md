@@ -52,11 +52,12 @@ The archive requires the [matching GPU and OS](guide.md#precompile-metal-pipelin
 
 Use the [upstream test instructions](testing.md#test-real-c-projects) to obtain the exact inputs. Run the CPU and Metal variants for each available project. For the complete FFmpeg configuration use `make test-ffmpeg-full-metal FFMPEG_OPT=-O2` or follow the staged Xcode procedure in the testing guide. Run all 22 groups with the same compiler revision before combining them.
 
-For this candidate, review the following results alongside the normal regression output.
+For the current source tree, review the following results alongside the normal regression output. The published prerelease predates the expanded checks.
 
 - The gpucc reference fixture reports 39 passing checks at each optimization level with each linker.
+- The [portable GPUCC comparison](testing.md#test-real-c-projects) covers 260 programs. Include all four optimization levels and both supported linkers, and record whether Clang needed the Unicode header supplement.
 - The portable FFmpeg build on the test Mac comprises 1,881 library files and 16 command-line program files. Check all seven libraries and both programs, including the 33 lossless streams and 231 decoded frames.
-- With Clang, LLD and zlib available, the [guest matrix](../tests/boot.py) covers 84 ordinary boots and 12 decompression boots. Check the reported counts and CRC.
+- With Clang, LLD and zlib available, the [guest matrix](../tests/boot.py) covers 135 multicore boots across nine hosts, five guests and three core counts, plus 16 decompression boots. Check the reported counts and CRC.
 - The [Metal host check](../tests/metal_host.py) executes the ordinary and embedded-shader applications. On a headless machine the CPU version can skip GPU execution. Record that distinction.
 
 Use `--stats` when other processes are active. Keep wall-clock comparisons out of release claims until repeated under controlled conditions. [Historical measurements](architecture.md#historical-measurements-and-limitations) describe earlier builds.
