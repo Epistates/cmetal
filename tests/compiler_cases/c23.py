@@ -354,6 +354,91 @@ int main(void) {
     print(f"ok   C23 checked arithmetic and {len(expected)//8:,} results from stdbit.h across five ranks")
 
 
+def c23_enumerations():
+    unit = source("fixed23.c", r"""
+typedef unsigned short Word;
+enum Stamp : Word;
+struct Message { enum Stamp stamp; unsigned char seq; };
+static_assert(sizeof(struct Message)==4 && alignof(enum Stamp)==2);
+enum Stamp : unsigned short { Low = 1, Size = sizeof(enum Stamp), High = 65535 };
+enum Stamp : Word;
+enum Delta : signed char { Min = -128, Next, Max = 127 };
+enum Flag : bool { Off, On };
+enum Count : unsigned long long { Last = 18446744073709551615ULL };
+enum Debt : long long { First = -9223372036854775807LL - 1 };
+enum Other : unsigned short { OtherHigh = 65535 };
+typedef enum : unsigned char { ByteZero = 0, ByteMax = 255 } Byte;
+enum Ordinary { Extended = 1ULL << 40 };
+static_assert(_Generic(Low, unsigned short: 1, default: 0));
+static_assert(_Generic(Next, enum Delta: 1, default: 0));
+static_assert(_Generic((enum Stamp)High, enum Other: 0, default: 1));
+#ifdef __CMETAL__
+static_assert(_Generic(High, enum Other: 0, default: 1));
+#endif
+static_assert(_Generic(+High, int: 1, default: 0));
+static_assert(_Generic(Last, unsigned long long: 1, default: 0));
+static_assert(_Generic(On, bool: 1, default: 0));
+static_assert(sizeof(Extended) == 8 && Size == 2 && Next == -127);
+static_assert(sizeof(Byte) == 1 && sizeof(enum Debt) == 8);
+struct Wrap { enum Inner : unsigned char { Token = 7 } tag; Byte data; };
+static_assert(sizeof(struct Wrap) == 2);
+enum Delta adjust(enum Delta, enum Stamp, enum Count, Byte, enum Flag, enum Debt);
+struct Message update(struct Message, enum Stamp);
+#ifdef CALLER
+int main(void) {
+    struct Message m = { High, ByteMax };
+    if (adjust(Next, m.stamp, Last, m.seq, On, First) != Min) return 1;
+    m = update(m, Low);
+    if (m.stamp != Low || m.seq != 1 || m.stamp + High != 65536) return 2;
+    enum Local : signed short;
+    enum Local : short { Start = -9, Continue };
+    enum Local l = Continue;
+    if (l + 8 != 0 || sizeof l != 2) return 3;
+    enum Stamp value = High;
+    Word *p = &value;
+    if (*p != 65535) return 4;
+    if (_Generic((enum Stamp)value, enum Other: 1, default: 0)) return 5;
+    return 0;
+}
+#else
+enum Delta adjust(enum Delta d, enum Stamp s, enum Count n, Byte b, enum Flag f, enum Debt debt) {
+    if (s != High || n != Last || debt != First || !f || b != ByteMax) return Max;
+    return d - 1;
+}
+struct Message update(struct Message m, enum Stamp s) {
+    m.stamp = s;
+    m.seq += Size;
+    return m;
+}
+#endif
+""")
+    compilers = [[*CLANG, "-std=c23", "-O2"], [*CC, "-std=c23", "-O0"], [*CC, "-std=gnu23", "-O3"]]
+    for i, cc in enumerate(compilers):
+        run(*cc, "-c", unit, "-o", f"base{i}.o")
+        run(*cc, "-DCALLER", "-c", unit, "-o", f"call{i}.o")
+    for i in range(len(compilers)):
+        for j in range(len(compilers)):
+            run(*CLANG, f"base{i}.o", f"call{j}.o", "-o", "fixed23")
+            run("./fixed23")
+    for invalid in (
+        "enum E : float { A };", "enum E : void { A };", "typedef int *P; enum E : P { A };",
+        "typedef short T[2]; enum E : T { A };", "enum E : bool { A = 2 };",
+        "enum E : unsigned char { A = -1 };", "enum E : unsigned char { A = 256 };",
+        "enum E : unsigned char { A = 255, B };", "enum E : signed char { A = -129 };",
+        "enum E : short { A = 32767, B };", "enum E : bool { A, B, C };",
+        "enum E : long long { A = 9223372036854775808ULL };",
+        "enum E : long long { A = 9223372036854775807LL, B };",
+        "enum E : unsigned long long { A = -1 };",
+        "enum E : unsigned long long { A = 18446744073709551615ULL, B };",
+        "enum E : short; enum E : unsigned short { A };", "enum E : int; enum E { A };",
+        "enum E { A }; enum E : unsigned;", "enum E : int x;", "typedef enum E : int U;",
+        "enum E : int { A }; enum E : int { B };", "enum E : int { X }; enum F : enum E { Y };",
+    ):
+        run(*CC, "-std=c23", "-c", source("reject-fixed.c", invalid + " int sink;"), fails=True)
+    run(*CC, "-std=c17", "-c", source("before23.c", "enum E : char { A }; int object;"), fails=True)
+    print("ok   C23 fixed enums, signed limits, forward declarations and nine cross compiler call pairs")
+
+
 def c23_attributes():
     unit = source("attr23.c", r"""
 #define USE(x) __has_c_attribute(x)

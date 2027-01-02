@@ -148,7 +148,7 @@ MC_NOINLINE inline Diagnostic typeConstant(DEV Records *r, DEV const uchar *src,
         if (!validBound(result)) return issue(ts[start], BadArray);
         ++i;
     } else if (pointerOrNull(result.type) || floating(result.type)) return issue(ts[start], EnumValue);
-    else if (!r->gnu && result.bits() > 0x7ffffffful &&
+    else if (!r->gnu && r->version < C23 && result.bits() > 0x7ffffffful &&
         (unsignedInteger(result.type) || result.bits() != integerBits(result.low, IntType)))
         return issue(ts[start], EnumRange);
     bits = result.low;
@@ -826,8 +826,33 @@ MC_NOINLINE inline Diagnostic layoutFields(DEV Records *r, DEV const uchar *src,
     return Diagnostic{};
 }
 
+// A colon can instead begin an unnamed bit-field or separate a generic
+// association from its expression. Only consume an actual type name.
+inline Diagnostic enumHead(DEV Records *r, DEV const uchar *src, DEV Token *ts, uint at,
+                           REF uint &open, REF uint &fixed, bool member = false) {
+    uint head = skipAnnotations(ts, at + 1, MaybeUnused | Deprecated | NoDiscard);
+    open = head + uint(ts[head].kind == Ident);
+    if (ts[open].kind != ':' || r->version < C23) return Diagnostic{};
+    uint i = open + 1, spec = skipQualifiers(ts, i);
+    if (!typeStart(ts[spec].kind)) {
+        if (ts[spec].kind != Ident) return Diagnostic{};
+        uint id = aliasAt(r, src, ts, ts[spec], spec);
+        if (!id || typeAlias(r, id - 1).type == None) return Diagnostic{};
+    }
+    if (typeQuery(ts[spec].kind)) earlyQuery(r, src, ts, spec, !r->blockScope);
+    else bindSpecifier(r, src, ts, spec);
+    uint extent = 0;
+    uint type = readBase(r, ts, i, extent) & ~(QualMask | AtomicQual);
+    if (extent || type < BoolType || type > ULongLongType) return issue(ts[spec], BadEnumBase);
+    if (ts[i].kind != '{' && (member || ts[i].kind != ';' || head != at + 1 || head == open))
+        return issue(ts[i], BadEnum);
+    fixed = type;
+    open = i;
+    return Diagnostic{};
+}
+
 inline Diagnostic defineEnum(DEV Records *r, DEV const uchar *src, DEV Token *ts,
-                              uint at, uint end, REF uint &i);
+                             uint at, uint end, REF uint &i, uint fixed);
 
 // Resolve enclosed definitions from the inside out. A finished definition
 // points past its closing brace, so the parent's fields remain contiguous
@@ -853,10 +878,11 @@ MC_NOINLINE inline Diagnostic defineRecord(DEV Records *r, DEV const uchar *src,
             continue;
         }
         if (k == Enum) {
-            uint open = skipAnnotations(ts, i + 1, MaybeUnused | Deprecated | NoDiscard);
-            open += uint(ts[open].kind == Ident);
+            uint open = 0, fixed = 0;
+            Diagnostic d = enumHead(r, src, ts, i, open, fixed, true);
+            if (d.error) return d;
             if (ts[open].kind == '{') {
-                Diagnostic d = defineEnum(r, src, ts, i, end, open);
+                d = defineEnum(r, src, ts, i, end, open, fixed);
                 if (d.error) return d;
                 i = open;
                 continue;
@@ -914,14 +940,15 @@ inline Diagnostic addAlias(DEV Records *r, DEV const uchar *src, DEV Token *ts,
 }
 
 inline Diagnostic defineEnum(DEV Records *r, DEV const uchar *src, DEV Token *ts,
-                             uint at, uint end, REF uint &i) {
+                             uint at, uint end, REF uint &i, uint fixed) {
     uint head = skipAnnotations(ts, at + 1, MaybeUnused | Deprecated | NoDiscard);
     uint name = ts[head].kind == Ident ? head : None;
     uint id = r->enumCount;
     if (name != None) {
         uint prior = enumAt(r, src, ts, name);
         if (prior != None && r->work.enums[prior].end == end) {
-            if (!incompleteEnum(r->work.enums[prior].type)) return issue(ts[name], TagConflict);
+            if (r->work.enums[prior].representation != (fixed ? fixed | FixedDeclaration : ForwardEnum))
+                return issue(ts[name], TagConflict);
             id = prior;
         }
         for (uint j = 0; j < r->tagCount; ++j)
@@ -931,7 +958,9 @@ inline Diagnostic defineEnum(DEV Records *r, DEV const uchar *src, DEV Token *ts
     if (id == MaxEnums) return issue(ts[at], EnumLimit);
     bool forward = id != r->enumCount;
     if (!forward) ++r->enumCount;
-    r->work.enums[id] = EnumTag{name, end, 0};
+    // A fixed enum can refer to its own size while defining a member.
+    uint known = fixed ? enumType(id, fixed) : 0;
+    r->work.enums[id] = EnumTag{name, end, fixed ? fixed | FixedDefinition : 0};
     uint bits = 0, first = r->aliasCount;
     bool negative = false, wideNegative = false, overflow = false;
     U64 largest = 0;
@@ -946,31 +975,48 @@ inline Diagnostic defineEnum(DEV Records *r, DEV const uchar *src, DEV Token *ts
             Diagnostic d = typeConstant(r, src, ts, i, bits, false);
             if (d.error) return d;
             value = r->work.constants.values[0];
-        } else if (overflow) return issue(ts[member], EnumWidth);
+        } else if (overflow) return issue(ts[member], fixed ? FixedEnumRange : EnumWidth);
         U64 n = value.bits();
         bool minus = !unsignedInteger(value.type) && (n >> 63);
         bool fits = minus ? n == integerBits(value.low, IntType) : n <= 0x7ffffffful;
-        if (!fits && !r->gnu) return issue(ts[member], EnumRange);
-        if (minus) { negative = true; wideNegative |= !fits; }
-        else if (n > largest) largest = n;
-        // During the definition, references use int when representable,
-        // otherwise the wider type of this particular initializer.
-        ts[member].numberType = fits ? IntType : value.type;
+        if (fixed) {
+            // Equal bit patterns can represent opposite signs, even
+            // without truncation (for example UINT64_MAX and -1).
+            if (integerBits(n, fixed) != n || ((n >> 63) && unsignedInteger(value.type) != unsignedInteger(fixed)))
+                return issue(ts[member], FixedEnumRange);
+        } else if (!fits && !r->gnu && r->version < C23) return issue(ts[member], EnumRange);
+        if (!fixed) {
+            if (minus) { negative = true; wideNegative |= !fits; }
+            else if (n > largest) largest = n;
+        }
+        // Only an enum without a fixed representation chooses an
+        // interim integer type from each initializer.
+        ts[member].numberType = fixed ? known : fits ? IntType : value.type;
         ts[member].high = value.high;
         Diagnostic d = addAlias(r, src, ts, member, None, value.low, end);
         if (d.error) return d;
-        overflow = !minus && n == ~U64(0);
-        uint next = ts[member].numberType;
-        if (next == IntType && n == 0x7ffffffful) next = LongType;
-        else if (next == UIntType && n == 0xfffffffful) next = ULongType;
-        else if (!unsignedInteger(next) && n == 0x7ffffffffffffffful) next = ULongType;
-        value = constantValue(n + 1, next);
+        if (fixed) {
+            value = constantValue(n + 1, known);
+            overflow = !minus && (value.bits() <= n || (!unsignedInteger(fixed) && value.high >> 31));
+        } else {
+            overflow = !minus && n == ~U64(0);
+            uint next = ts[member].numberType;
+            if (next == IntType && n == 0x7ffffffful) next = LongType;
+            else if (next == UIntType && n == 0xfffffffful) next = ULongType;
+            else if (!unsignedInteger(next) && n == 0x7ffffffffffffffful) next = ULongType;
+            value = constantValue(n + 1, next);
+        }
         if (ts[i].kind != ',') break;
         ++i;
         if (ts[i].kind == '}') break;
     }
     if (ts[i].kind != '}') return issue(ts[i], BadEnum);
     ts[i++].value = 1; // inside a declaration, never a header boundary
+    if (fixed) {
+        ts[at].value = known;
+        ts[at].high = i;
+        return Diagnostic{};
+    }
     if (negative && (largest >> 63)) return issue(ts[at], EnumWidth);
     bool extended = wideNegative || largest > 0x7ffffffful;
     uint base = negative ? (extended ? LongType : IntType) : (largest > 0xfffffffful ? ULongType : UIntType);
@@ -978,8 +1024,8 @@ inline Diagnostic defineEnum(DEV Records *r, DEV const uchar *src, DEV Token *ts
     // integer type after the closing brace, including small constants.
     if (extended)
         for (uint j = first; j < r->aliasCount; ++j) ts[typeAlias(r, j).name].numberType = base;
-    uint type = ((id + 1) << TagShift) | base;
-    r->work.enums[id].type = type;
+    uint type = enumType(id, base);
+    r->work.enums[id].representation = base;
     if (forward) {
         // Update already-interned pointers, including callback parameters
         // and tag fields. The final integer rank depends on the enumerators.
@@ -1290,8 +1336,11 @@ inline void layoutRecords(DEV Unit *u, DEV Records *r, DEV const uchar *src, DEV
             if (k == Typedef || k == Enum) {
                 uint at = skipQualifiers(ts, i + uint(k == Typedef));
                 bool enumeration = ts[at].kind == Enum;
-                uint open = enumeration ? skipAnnotations(ts, at + 1, MaybeUnused | Deprecated | NoDiscard) : at;
-                if (enumeration && ts[open].kind == Ident) ++open;
+                uint open = at, fixed = 0;
+                if (enumeration) {
+                    u->diag = enumHead(r, src, ts, at, open, fixed);
+                    if (u->diag.error) return;
+                }
                 bool definition = enumeration && ts[open].kind == '{';
                 bool forward = enumeration && !definition && (k == Typedef || ts[open].kind == ';');
                 uint scope = None;
@@ -1311,9 +1360,16 @@ inline void layoutRecords(DEV Unit *u, DEV Records *r, DEV const uchar *src, DEV
                         u->diag = issue(ts[at], BadEnum); return;
                     }
                     skip = open;
-                    u->diag = defineEnum(r, src, ts, at, scope, skip);
-                } else if (forward) u->diag = forwardEnum(r, src, ts, at, scope);
-                else if (enumeration) u->diag = enumReference(r, src, ts, at);
+                    u->diag = defineEnum(r, src, ts, at, scope, skip, fixed);
+                } else if (forward) {
+                    if (fixed && (k == Typedef || (at && ts[at - 1].kind != ';' && ts[at - 1].kind != '{' &&
+                                   ts[at - 1].kind != '}' && ts[at - 1].kind != PackEnd))) {
+                        u->diag = issue(ts[at], BadEnum);
+                        return;
+                    }
+                    u->diag = forwardEnum(r, src, ts, at, scope, open, fixed);
+                    skip = open;
+                } else if (enumeration) u->diag = enumReference(r, src, ts, at);
                 if (u->diag.error) return;
                 if (k == Typedef) {
                     u->diag = defineAliases(r, src, ts, i, scope, skip);

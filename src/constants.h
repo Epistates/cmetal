@@ -94,7 +94,7 @@ inline ConstValue pairValue(U64 x, U64 y, uint type, uint invalid) {
 }
 MC_NOINLINE inline ConstValue numericConstant(ConstValue value, uint to) {
     U64 x = value.bits();
-    if (booleanType(to)) return constantValue(value.truth(), BoolType, value.invalid);
+    if (booleanType(to)) return constantValue(value.truth(), to, value.invalid);
     if (floating(to)) {
         x = floating(value.type) ? resizeReal(to, x, value.type)
             : integerToReal(to, x, !unsignedInteger(value.type) && (x >> 63));
@@ -415,9 +415,10 @@ struct ConstantExpression {
             b.type = type;
             stack->values[count++] = b;
         } else if (precedence(op) == 11) {
-            if (!preprocessor && pointerOrNull(b.type) && op != '!' && op != (CastFlag | BoolType)) return false;
+            if (!preprocessor && pointerOrNull(b.type) && op != '!' && !((op & CastFlag) && booleanType(op)))
+                return false;
             if (!preprocessor && (floating(b.type) || ((op & CastFlag) && floating(op)))) {
-                if (op & CastFlag) b = numericConstant(b, op & BaseMask);
+                if (op & CastFlag) b = numericConstant(b, op & ~CastFlag);
                 else if (op == '!') b = constantValue(!b.truth(), IntType, b.invalid);
                 else if (op == Neg || (op == '~' && complexType(b.type))) {
                     U64 sign = signBit(b.type);
@@ -430,7 +431,7 @@ struct ConstantExpression {
             }
             uint type = promotedType(b.type);
             U64 value = pointer(b.type) ? b.truth() : b.bits();
-            if (op & CastFlag) type = op & BaseMask;
+            if (op & CastFlag) type = op & ~CastFlag;
             if (op == Neg) {
                 if (checkRange && !unsignedInteger(type))
                     b.invalid |= value == (wideType(type) ? (U64(1) << 63) : 0xffffffff80000000ul);

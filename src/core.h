@@ -71,7 +71,8 @@ enum Error : uint {
     BadGeneric, DuplicateGeneric, NoGeneric, BadFlexible, BadOverflow, BadChoice, BadTypeQuery, BadTypeOf, BadAutoType, BadRange,
     BadAlignment, BadAttribute, AttributeConflict, BadSection, SectionLimit, BadWeak, BadAlias, AliasCycle,
     BadAsm, BadAsmConstraint, BadAsmOperand, BadAsmClobber, BadAsmInstruction, AsmLimit, BadAsmDefinition,
-    BadLabelPointer, MissingLabelAddress, UnknownLabelAddress, BadThreadStorage, ThreadMismatch, BadStmtExpr, StmtExprContext
+    BadLabelPointer, MissingLabelAddress, UnknownLabelAddress, BadThreadStorage, ThreadMismatch, BadStmtExpr, StmtExprContext,
+    BadEnumBase, FixedEnumRange
 };
 
 struct Diagnostic {
@@ -260,8 +261,8 @@ inline uint pointee(uint t) { return signatureType(t) - Pointer; }
 // enumerations retain distinct identities even when the widths agree.
 inline bool compatibleType(uint a, uint b) {
     uint smaller = a < b ? a : b;
-    uint rank = baseType(smaller) & ~1u;
-    bool plainInt = (smaller >> TagShift) == 0 && (rank == IntType || rank == LongType);
+    uint rank = baseType(smaller);
+    bool plainInt = !(smaller & ~(TypeMask | AtomicQual)) && rank >= BoolType && rank <= ULongLongType;
     uint mask = plainInt ? TypeMask | AtomicQual : None;
     return ((a ^ b) & mask) == 0;
 }
@@ -316,7 +317,9 @@ inline bool comparison(uint k) {
     return k == Eq || k == Ne || k == '<' || k == '>' || k == Le || k == Ge;
 }
 inline bool nullLiteral(uint t) { return (t & ZeroFlag) != 0 || nullType(t); }
-inline uint castTarget(uint t) { return pointer(t) || shortVector(t) ? signatureType(t) : baseType(t); }
+// Strip top-level qualifiers without losing the identity of an enum
+// or vector. Pointer casts retain every qualifier below the outer star.
+inline uint castTarget(uint t) { return pointer(t) ? signatureType(t) : t & ~(QualMask | AtomicQual); }
 // An explicit object pointer cast can change the pointee and its qualifiers.
 // Only an integer zero cast directly to void * is itself a null constant.
 inline bool functionVoidPair(uint a, uint b) {

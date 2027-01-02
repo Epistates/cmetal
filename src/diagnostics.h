@@ -101,6 +101,8 @@ inline const char *message(uint error) {
         case TagConflict: return "conflicting declaration of tag";
         case EnumValue: return "expected an integer constant expression for enumerator";
         case EnumRange: return "enumerator value is outside the range of int";
+        case BadEnumBase: return "expected an integer type as the underlying enum type";
+        case FixedEnumRange: return "enumerator value is outside the range of its fixed underlying type";
         case EnumWidth: return "enumeration requires an integer type wider than 64 bits";
         case EnumLimit: return "too many enum types in translation unit";
         case BadRecord: return "expected a struct or union with typed fields";

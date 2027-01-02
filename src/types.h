@@ -84,9 +84,15 @@ struct Alias {
     // The name token holds the upper word and the final integer type.
     uint name, type, extent, end, previous;
 };
+// The slot itself identifies the tag. Use the bits above the rank for
+// declaration state so fixed enums cost no additional per-file storage.
+enum : uint { FixedDeclaration = 1u << 5, FixedDefinition = 1u << 6 };
 struct EnumTag {
-    uint name, end, type;
+    uint name, end, representation;
 };
+inline uint enumType(uint id, uint representation) {
+    return ((id + 1) << TagShift) | baseType(representation);
+}
 // Arrays keep their outer bound on the object. For each inner dimension,
 // bytes holds a fixed stride or the parser's reference to a saved size.
 // A variable row in a shared signature has no runtime storage yet.
@@ -635,7 +641,7 @@ inline uint readBase(DEV const Records *r, DEV const Token *ts, REF uint &i, REF
     // The type pass can complete a forward declaration after it binds a
     // use. Recover the final representation without changing the tag ID.
     if (baseType(type) == ForwardEnum) {
-        uint completed = r->work.enums[tagIndex(type)].type;
+        uint completed = r->work.enums[tagIndex(type)].representation;
         if (completed) type = (type & ~BaseMask) | baseType(completed);
     }
     if (wrapped) {
@@ -774,19 +780,20 @@ inline uint enumAt(DEV const Records *r, DEV const uchar *src, DEV const Token *
 inline Diagnostic enumReference(DEV const Records *r, DEV const uchar *src, DEV Token *ts, uint at) {
     if (ts[at + 1].kind != Ident) return issue(ts[at + 1], BadEnum);
     uint id = enumAt(r, src, ts, at + 1);
-    if (id == None || !r->work.enums[id].type) return issue(ts[at + 1], UnknownEnum);
-    ts[at].value = r->work.enums[id].type;
+    if (id == None || !r->work.enums[id].representation) return issue(ts[at + 1], UnknownEnum);
+    ts[at].value = enumType(id, r->work.enums[id].representation);
     ts[at].high = at + 2;
     return Diagnostic{};
 }
 
-// Clang accepts explicit forward declarations of enum tags as an extension.
-// With no definition these may be named in typedefs and used through pointers.
-inline Diagnostic forwardEnum(DEV Records *r, DEV const uchar *src, DEV Token *ts, uint at, uint end) {
+// A fixed declaration is already complete. A plain forward declaration
+// is an extension and only usable through pointers until its definition.
+inline Diagnostic forwardEnum(DEV Records *r, DEV const uchar *src, DEV Token *ts,
+                              uint at, uint end, uint after, uint fixed) {
     uint name = at + 1;
     if (ts[name].kind != Ident) return issue(ts[name], BadEnum);
     uint prior = enumAt(r, src, ts, name);
-    if (prior == None || (ts[name + 1].kind == ';' && r->work.enums[prior].end != end)) {
+    if (prior == None || (ts[after].kind == ';' && r->work.enums[prior].end != end)) {
         for (uint j = 0; j < r->tagCount; ++j) {
             Record tag = recordTag(r, j);
             if (tag.name != None && tag.end == end && sameName(src, ts[name], ts[tag.name]))
@@ -794,9 +801,15 @@ inline Diagnostic forwardEnum(DEV Records *r, DEV const uchar *src, DEV Token *t
         }
         if (r->enumCount == MaxEnums) return issue(ts[name], EnumLimit);
         uint id = r->enumCount++;
-        r->work.enums[id] = EnumTag{name, end, ((id + 1) << TagShift) | ForwardEnum};
+        r->work.enums[id] = EnumTag{name, end, fixed ? fixed | FixedDeclaration : ForwardEnum};
+        prior = id;
+    } else if (fixed) {
+        uint rep = r->work.enums[prior].representation;
+        if (!(rep & (FixedDeclaration | FixedDefinition)) || baseType(rep) != fixed) return issue(ts[name], TagConflict);
     }
-    return enumReference(r, src, ts, at);
+    ts[at].value = enumType(prior, r->work.enums[prior].representation);
+    ts[at].high = after;
+    return Diagnostic{};
 }
 
 // Intern tags before reading fields so pointers to an enclosing type
