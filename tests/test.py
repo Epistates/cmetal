@@ -279,6 +279,7 @@ def c23_tests():
     c23.c23_bits()
     c23.c23_attributes()
     c23.c23_enumerations()
+    c23.c23_constexpr()
     c23.c23_diagnostics()
 
 

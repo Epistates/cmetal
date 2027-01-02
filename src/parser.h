@@ -267,6 +267,14 @@ struct Parser {
     bool enumConstant(uint at) const {
         return enumerator(ts[at]) && unshadowed(at, ts[at].high);
     }
+    uint constantObject(uint at, bool localScope) const {
+        uint id = objectBinding(ts[at]);
+        if (!id) return 0;
+        if (blockInitializer) return initials[at].width ? 0 : id;
+        if (!localScope) return id;
+        uint local = findLocal(ts[at]);
+        return local == None || scratch->locals[local].name <= typeAlias(records, id - 1).name ? id : 0;
+    }
     bool startsType(uint at) const {
         at = skipQualifiers(ts, at);
         if (!ts[at].alias) return typeStart(ts[at].kind);
@@ -2528,6 +2536,14 @@ struct Parser {
             ++i;
             return expression.push(enumLiteral(records, ts, t));
         }
+        if (k == Ident) {
+            uint id = constantObject(i, localScope);
+            if (id) {
+                ConstValue v = objectLiteral(records, ts, id);
+                ++i;
+                return v.type && expression.push(v);
+            }
+        }
         if (k == OffsetOf || k == AlignOf) {
             uint bytes = layoutOperand();
             return !result.diag.error && expression.push(constantValue(bytes, SizeType));
@@ -2535,6 +2551,14 @@ struct Parser {
         if (k == StringToken && expression.controlling()) {
             do { ++i; } while (kind() == StringToken);
             return expression.push(ConstValue{0, None, stringType(t, records->plainChar) + Pointer, 0, 0, 0});
+        }
+        if (k == '&' && expression.need && expression.controlling() && ts[i + 1].kind == Ident) {
+            ++i;
+            uint local = localScope ? findLocal(ts[i]) : None;
+            if (enumConstant(i) || (local != None && scratch->locals[local].registered)) return false;
+            Field object = {i, 0, 0, 0};
+            if (!sizeObject(object, localScope) || object.extent || maxPointer(object.type)) return false;
+            return expression.push(ConstValue{0, 0, object.type + Pointer, 1, 0, 0});
         }
         if ((k == Ident || k == FuncName) && expression.unevaluated()) {
             uint id = k == Ident && (!localScope || findLocal(t) == None) ? objectId() : None;
@@ -2915,7 +2939,7 @@ struct Parser {
                 continue;
             }
             if (a.target == None && expression.need && (!expression.controlling() || k == '&') &&
-                (k == '&' || (k == Ident && !enumConstant(i)) || k == StringToken ||
+                (k == '&' || (k == Ident && !enumConstant(i) && !constantObject(i, false)) || k == StringToken ||
                  k == FuncName || k == StaticCompound)) {
                 if (!startAddress(a)) return false;
             }
@@ -3026,6 +3050,13 @@ struct Parser {
             }
         }
         i = s.init;
+        if (i && ts[i - 1].kind == '=' && ts[i - 1].numberType) {
+            Token v = ts[i - 1];
+            if (!roomInGap()) return;
+            initials[initLeft] = Initial{v.value, None, 0, s.stride, pointer(v.numberType) ? 0 : v.high};
+            result.initialCount = 1;
+            return;
+        }
         bool list = take('{');
         uint level = uint(list);
         InitFrame item = {s.type, s.extent, 0, 0, 0, 0};
@@ -3090,6 +3121,14 @@ struct Parser {
         for (++at; at < end; ++at) {
             uint k = ts[at].kind;
             if (k == '[' || k == ']') bound = k == '[';
+            uint id = objectBinding(ts[at]);
+            if (id && (ts[at].numberType & OrderedUse)) {
+                uint old = findLocal(ts[at]);
+                if (old == None || scratch->locals[old].name <= typeAlias(records, id - 1).name) continue;
+                i = at;
+                fail(BadConstexpr);
+                return;
+            }
             bool use = k == AliasSpec || k == EnumUse;
             if (!use && k != AliasName && k != EnumName) continue;
             uint old = findLocal(ts[at]);
@@ -3184,7 +3223,9 @@ struct Parser {
                     uint extent = v.arraySize == None || dynamicSize(v.arraySize) ? None :
                                   v.arraySize ? v.arraySize / objectSize(element) : 0;
                     // Mark a hidden alias for the static sizeof evaluator.
-                    initials[at] = Initial{element, v.symbol, extent, 1, 0};
+                    uint binding = objectBinding(ts[at]);
+                    bool named = binding && typeAlias(records, binding - 1).name == v.name;
+                    initials[at] = Initial{element, v.symbol, extent, uint(!named), 0};
                 }
             }
             i = s.end;
@@ -3198,7 +3239,16 @@ struct Parser {
                 result.volatileSlots[var / 32] |= 1u << (var % 32);
             }
             if (take('=')) {
-                if (emptyInitializer()) {
+                Token folded = ts[i - 1];
+                if (folded.numberType) {
+                    depth = 0;
+                    push(Literal, folded.value, type);
+                    if (result.diag.error) return;
+                    ir[result.ops - 1].pc = pointer(type) ? 0 : folded.high;
+                    writeValue(type, var, false);
+                    --depth;
+                    i = initializerEnd(ts, i);
+                } else if (emptyInitializer()) {
                     depth = 0;
                     initializeZero(Expr{type, var, 0});
                 } else initializer = Expr{type, var, 0};
@@ -3237,11 +3287,14 @@ struct Parser {
             return;
         }
     }
+    bool declarationAttributes(REF DeclSpec &spec) {
+        uint at = i;
+        result.diag = localAttributes(src, ts, i, spec.alignment);
+        if (!result.diag.error && spec.alignment.standard) localBindings(at, i);
+        return !result.diag.error;
+    }
     bool localAlignment(REF DeclSpec &spec, uint type) {
-        if (kind() == Attribute) {
-            Diagnostic d = localAttributes(src, ts, i, spec.alignment);
-            if (d.error) { result.diag = d; return false; }
-        }
+        if (kind() == Attribute && !declarationAttributes(spec)) return false;
         if ((spec.alignment.bytes || spec.alignment.standard) &&
             (spec.storage == Register || !validAlignment(spec.alignment, objectAlignment(type)))) {
             fail(BadAlignment);
@@ -3727,8 +3780,7 @@ struct Parser {
                 bool threads = false;
                 while (!result.diag.error && (attributeStart(kind()) || kind() == ThreadSpec)) {
                     if (take(ThreadSpec)) { threads = true; continue; }
-                    Diagnostic d = localAttributes(src, ts, i, spec.alignment);
-                    if (d.error) { result.diag = d; return; }
+                    if (!declarationAttributes(spec)) return;
                 }
                 if (kind() != Extern && kind() != Static) {
                     if (threads) { fail(BadThreadStorage); return; }
@@ -3749,8 +3801,7 @@ struct Parser {
                 } else if (automaticWord(kind())) spec.storage = ts[i++].kind;
                 while (!result.diag.error && (attributeStart(kind()) || (spec.storage == Static && kind() == ThreadSpec))) {
                     if (take(ThreadSpec)) continue;
-                    Diagnostic d = localAttributes(src, ts, i, spec.alignment);
-                    if (d.error) { result.diag = d; return; }
+                    if (!declarationAttributes(spec)) return;
                 }
                 if (spec.storage == Static && records->version >= C23 && ts[skipQualifiers(ts, i)].kind == Auto) {
                     resolveQueries(i, QueryInitializer);
@@ -3759,14 +3810,17 @@ struct Parser {
                 }
                 if (!startsType(i)) { fail(BadType); return; }
                 uint base = skipQualifiers(ts, i);
+                if (ts[base].kind == ConstexprSpec) {
+                    uint end = ts[base].high;
+                    while (ts[end].kind != ';' && ts[end].kind != End) ++end;
+                    localBindings(base, end);
+                    if (result.diag.error) return;
+                }
                 if (queries) resolveQueries(i, QueryDeclarator, base);
                 if (result.diag.error) return;
                 spec.type = readBase(records, ts, i, spec.extent, typeInstance(i));
                 if (spec.type == None) { fail(BadType); return; }
-                if (attributeStart(kind())) {
-                    Diagnostic d = localAttributes(src, ts, i, spec.alignment);
-                    if (d.error) { result.diag = d; return; }
-                }
+                if (attributeStart(kind()) && !declarationAttributes(spec)) return;
                 if ((ts[base].kind == Enum || recordWord(ts[base].kind)) && !spec.storage && kind() == ';') return;
             }
         }
@@ -4513,7 +4567,8 @@ struct Parser {
                 if (k == Else || k == End || (!inBlock && startsType(i))) { fail(BadStatement); return; }
                 uint spec = i + uint(k == Static || k == Extern || automaticWord(k));
                 spec = skipQualifiers(ts, spec + uint(ts[spec].kind == ThreadSpec));
-                if (k == Typedef || (ts[spec].kind == Enum && ts[spec].high > spec + 2)) {
+                if (k == Typedef || ((ts[spec].kind == Enum || recordWord(ts[spec].kind)) &&
+                                      ts[spec].high > spec + 2)) {
                     if (!inBlock) { fail(BadStatement); return; }
                     localBindings(spec, k == Typedef ? ts[i].value : ts[spec].high);
                     if (result.diag.error) return;

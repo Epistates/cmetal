@@ -505,6 +505,87 @@ int main(void) { return evaluate(2, 3) != 7 || evaluate(3, 1) != 4; }
     print("ok   C23 attribute queries, declaration and switch annotations, split ranges and invalid uses")
 
 
+def c23_constexpr():
+    header = """
+        #include <stddef.h>
+        #include <stdint.h>
+        constexpr int width = 7, columns = width + 2;
+        constexpr static unsigned long long mask = (1ull << 55) | 17;
+        constexpr auto scale = 0.125;
+        constexpr void *nothing = nullptr;
+        constexpr bool active = true;
+        constexpr unsigned align = 32;
+        typedef signed char byte;
+        static constexpr byte delta = -8;
+        enum { count = columns * 2 };
+        struct S { int n : width; byte bytes[columns]; };
+        static_assert(count == 18 && delta == -8 && mask >> 55 == 1);
+        static_assert(active && sizeof(struct S) >= columns);
+        static_assert(_Generic(&width, const int *: 1, default: 0));
+        static_assert(_Generic(&nothing, void *const *: 1, default: 0));
+        const int *peer(void);
+    """
+    left = source("values.c", header + """
+        static const int *p = &width;
+        int cache[columns];
+        static int shadow(int width) {
+            int a[width];
+            return (int)(sizeof a / sizeof *a);
+        }
+        static int unique(const int *p) {
+            constexpr int local = width + 1;
+            if (p) return &local != p && *p == 8;
+            return unique(&local);
+        }
+        int main(void) {
+            static constexpr int zero = {};
+            constexpr int n = { count - 1 };
+            auto constexpr limit = mask + n;
+            constexpr double weight = scale * 4;
+            static constexpr long long val = (long long)limit + delta;
+            static int stored = n * 3;
+            static_assert(n == 17 && limit - mask == 17);
+            static_assert(val - mask == 9);
+            int a[n];
+            alignas(align) int target;
+            struct S s = { -3 };
+            if (scale != .125 || weight != .5 || nothing != nullptr || zero) return 1;
+            if ((uintptr_t)&target % 32 || sizeof(a) != 17*sizeof(int)) return 2;
+            if (p != &width || peer() == p || *peer() != *p || !unique(nullptr)) return 3;
+            if (s.n != -3 || shadow(5) != 5 || stored != 51) return 4;
+            { int width = 2; { constexpr int width = 101; static_assert(width == 101); } }
+            static_assert(width == 7);
+            switch (n) { case count-1: return 0; default: return 5; }
+        }
+    """)
+    right = source("peer.c", header + "const int *peer(void) { return &width; }")
+    for tool in (CLANG + ["-O2"], CC + ["-O0"], CC + ["-O3", "-fuse-ld=metal"]):
+        run(*tool, "-std=c23", left, right, "-o", "values")
+        run("./values")
+    for code in (
+        "constexpr int i;", "int i; constexpr int n=i;", "int f(); constexpr int i=f();",
+        "extern constexpr int i=3;", "thread_local constexpr int i=3;",
+        "volatile constexpr int x=42;", "constexpr _Atomic(int) x=0;",
+        "constexpr bool x=2;", "constexpr unsigned long long x=-1;",
+        "constexpr int x=3.5;", "constexpr float f=16777217;", "constexpr short x=32768;",
+        "int i; constexpr int *p=&i;", "constexpr int *p=(int*)1;",
+        "constexpr int *p=0; void f(){p=0;}", "constexpr int x=2; void f(){x++;}",
+        "int f(int x){constexpr int y=x; return y;}",
+        "constexpr int x=1; int f(int x){constexpr int y=x; return y;}",
+        "constexpr int x=1; void f(int x){static_assert(x);}",
+        "constexpr int x=8; void f(int x){alignas(x) int a;}",
+        "constexpr int x=8; void f(int x){struct S { int a[x]; };}",
+        "constexpr int x=8; void f(int x){struct S { int a:x; };}",
+        "constexpr int x=1; void f(){constexpr int x=x;}",
+        "constexpr int x=1; constexpr int x=1;",
+    ):
+        path = source("invalid.c", code)
+        run(*CLANG, "-std=c23", "-c", path, fails=True)
+        run(*CC, "-std=c23", "-c", path, fails=True)
+    run(*CC, "-std=c17", "-c", source("earlier.c", "int constexpr = 1;"))
+    print("ok   C23 scalar constexpr types, scopes, constant expressions, storage and exact conversions")
+
+
 def c23_diagnostics():
     for code in (
         "const auto a=3; int main(){a=4;}", "int f(){const auto s=\"a\"; s=\"b\";return 0;}",

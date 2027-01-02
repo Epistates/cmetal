@@ -560,6 +560,7 @@ MC_NOINLINE inline Token lexWord(DEV const uchar *src, uint pos, uint kind, uint
                 else if (len == 4 && matches(p, len, "true")) return Token{Number, pos, 1, 0, 0, BoolType};
                 else if (len == 5 && matches(p, len, "false")) return Token{Number, pos, 0, 0, 0, BoolType};
                 else if (len == 7 && matches(p, len, "nullptr")) return Token{Number, pos, 0, 0, 0, NullptrType};
+                else if (len == 9 && matches(p, len, "constexpr")) k = ConstexprSpec;
                 else if (len == 7 && matches(p, len, "alignas")) k = AlignSpec;
                 else if (len == 7 && matches(p, len, "alignof")) k = AlignOf;
                 else if (len == 13 && matches(p, len, "static_assert")) k = StaticAssert;
@@ -802,13 +803,13 @@ inline void tokenize(DEV const Unit *u, DEV const uchar *src, DEV Chunk *chunks,
             if (type) flags |= HasWide;
         }
         if (recordWord(t.kind) || t.kind == Typedef || t.kind == Enum || t.kind == '*' ||
-            t.kind == AlignSpec) flags |= HasTypes;
+            t.kind == AlignSpec || t.kind == ConstexprSpec) flags |= HasTypes;
         if (t.kind == '[' && u->version >= C23) flags |= HasBrackets;
         if (t.kind == PackPragma) flags |= HasPack;
         if (t.kind == Auto && u->version >= C23) flags |= HasTypeQueries;
         if (libraryBuiltin(t.kind)) flags |= HasLibcalls;
         if (t.kind == Typedef || t.kind == Static || t.kind == Extern || t.kind == ThreadSpec ||
-            functionSpecifier(t.kind) || automaticWord(t.kind)) flags |= HasStorage;
+            functionSpecifier(t.kind) || automaticWord(t.kind) || t.kind == ConstexprSpec) flags |= HasStorage;
         tokens[out++] = t;
         depth += int(kind == '{') - int(kind == '}');
         if (depth < lowest) lowest = depth;

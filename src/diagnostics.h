@@ -49,6 +49,7 @@ inline const char *message(uint error) {
         case BadGeneric: return "expected a complete object type or default and an expression in generic selection";
         case DuplicateGeneric: return "duplicate or ambiguous association in generic selection";
         case NoGeneric: return "no matching association or default in generic selection";
+        case BadConstexpr: return "expected a constexpr object with an exactly representable constant initializer";
         case BadAssertion: return "expected an integer constant expression and optional string in static assertion";
         case AssertionFailed: return "static assertion failed";
         case BadPointer: return "invalid pointer operation";

@@ -175,6 +175,12 @@ MC_NOINLINE inline Diagnostic readHeader(DEV const uchar *src, DEV const Token *
                 if (error.error) return error;
             } else break;
         }
+        // File-scope constexpr definitions have internal linkage even
+        // without an explicit static storage specifier.
+        if (ts[i].kind == ConstexprSpec) {
+            if (d.spec.storage == Extern || (d.prefix.flags & ThreadStorage)) return issue(ts[i], BadConstexpr);
+            if (!f.block) d.spec.storage = Static;
+        }
         bool localStatic = f.block && d.spec.storage == Static;
         if (!typeStart(ts[i].kind) && !ts[i].alias &&
             !(localStatic && records->version >= C23 && ts[i].kind == Auto)) return issue(ts[i], BadTopLevel);

@@ -72,7 +72,7 @@ enum Error : uint {
     BadAlignment, BadAttribute, AttributeConflict, BadSection, SectionLimit, BadWeak, BadAlias, AliasCycle,
     BadAsm, BadAsmConstraint, BadAsmOperand, BadAsmClobber, BadAsmInstruction, AsmLimit, BadAsmDefinition,
     BadLabelPointer, MissingLabelAddress, UnknownLabelAddress, BadThreadStorage, ThreadMismatch, BadStmtExpr, StmtExprContext,
-    BadEnumBase, FixedEnumRange, ThreadAlignment
+    BadEnumBase, FixedEnumRange, ThreadAlignment, BadConstexpr
 };
 
 struct Diagnostic {
@@ -179,7 +179,7 @@ enum Kind : uint {
     SAddOverflow, UAddOverflow, SAddLOverflow, UAddLOverflow, SAddLLOverflow, UAddLLOverflow,
     SSubOverflow, USubOverflow, SSubLOverflow, USubLOverflow, SSubLLOverflow, USubLLOverflow,
     SMulOverflow, UMulOverflow, SMulLOverflow, UMulLOverflow, SMulLLOverflow, UMulLLOverflow,
-    NeonBuiltin, ThreadSpec, Expect, NoreturnSpec, AttributeEnd
+    NeonBuiltin, ThreadSpec, Expect, NoreturnSpec, AttributeEnd, ConstexprSpec
 };
 inline bool functionSpecifier(uint k) { return k == Inline || k == NoreturnSpec; }
 inline bool typeQuery(uint k) { return k == TypeOf || k == TypeOfUnqual; }

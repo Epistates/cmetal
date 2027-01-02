@@ -79,6 +79,9 @@ struct RecordFrame {
     uint start, head, open;
     MemberAttrs attrs;
 };
+// A constexpr object occupies the ordinary namespace but keeps its
+// address and storage. Its extent slot points to the initializer token.
+enum : uint { ConstantObject = None - 1, ObjectUse = 1u << 31, OrderedUse = 1u << 30 };
 struct Alias {
     // For enumerators, type == None and extent holds the low word.
     // The name token holds the upper word and the final integer type.
@@ -393,8 +396,8 @@ inline bool compatiblePrototype(DEV const Records *records, DEV const Symbol &a,
 
 // Bucket chains run newest first. The token interval keeps lookup independent
 // of chunk scheduling and excludes both future names and completed blocks.
-inline uint aliasAt(DEV const Records *r, DEV const uchar *src, DEV const Token *ts,
-                    Token name, uint at) {
+inline uint bindingAt(DEV const Records *r, DEV const uchar *src, DEV const Token *ts,
+                      Token name, uint at) {
     if (!r->aliasCount) return 0;
     uint id = r->work.heads[bucket(src, name, MaxAliases)];
     while (id) {
@@ -403,6 +406,12 @@ inline uint aliasAt(DEV const Records *r, DEV const uchar *src, DEV const Token 
         id = a.previous;
     }
     return 0;
+}
+
+inline uint aliasAt(DEV const Records *r, DEV const uchar *src, DEV const Token *ts,
+                    Token name, uint at) {
+    uint id = bindingAt(r, src, ts, name, at);
+    return id && typeAlias(r, id - 1).type == ConstantObject ? 0 : id;
 }
 
 inline bool arithmeticWord(uint k) {
@@ -424,7 +433,7 @@ inline uint skipQualifiers(DEV const Token *ts, uint i) {
     return i;
 }
 inline bool typeStart(uint k) {
-    return arithmeticWord(k) || qualifierWord(k) || k == Void || recordWord(k) || k == Enum || typeQuery(k);
+    return arithmeticWord(k) || qualifierWord(k) || k == Void || recordWord(k) || k == Enum || k == ConstexprSpec || typeQuery(k);
 }
 
 // C permits the sign, length and int specifiers in any order.
@@ -476,13 +485,18 @@ inline void bindArithmetic(DEV Token *ts, uint at, uint plainChar) {
 // Mark uses consumed in source order so the parallel pass cannot rebind
 // a name in its own initializer to the newly defined constant.
 inline void bindName(DEV const Records *r, DEV const uchar *src, DEV Token *ts, uint at, bool ordered) {
-    uint id = aliasAt(r, src, ts, ts[at], at);
+    uint id = bindingAt(r, src, ts, ts[at], at);
     if (!id) return;
     Alias a = typeAlias(r, id - 1);
     if (a.type == None) {
         ts[at].high = id;
         ts[at].numberType = a.extent;
         if (ordered) ts[at].kind = EnumUse;
+    } else if (a.type == ConstantObject) {
+        // Keep the name available as an ordinary lvalue, e.g. &object.
+        // Preserve uses folded before the owning body was parsed.
+        if (ordered || !ts[at].numberType)
+            ts[at].numberType = ObjectUse | (ordered ? OrderedUse : 0) | id;
     } else {
         ts[at].alias = id;
         if (ordered) ts[at].kind = AliasSpec;
@@ -497,6 +511,15 @@ inline void bindSpecifier(DEV const Records *r, DEV const uchar *src, DEV Token 
 inline ConstValue enumLiteral(DEV const Records *r, DEV const Token *ts, Token use) {
     Token name = ts[typeAlias(r, use.high - 1).name];
     return ConstValue{use.numberType, name.high, name.numberType, 0, 0, 0};
+}
+
+inline uint objectBinding(Token t) {
+    uint id = t.numberType & ~(ObjectUse | OrderedUse);
+    return t.kind == Ident && !t.high && (t.numberType & ObjectUse) && id <= MaxAliases ? id : 0;
+}
+inline ConstValue objectLiteral(DEV const Records *r, DEV const Token *ts, uint id) {
+    Token init = ts[typeAlias(r, id - 1).extent];
+    return ConstValue{init.value, init.high, init.numberType, 0, 0, 0};
 }
 
 inline void bindAliases(DEV const Records *r, DEV const uchar *src, DEV Token *ts, Chunk chunk) {
@@ -615,6 +638,11 @@ inline uint readBase(DEV const Records *r, DEV const Token *ts, REF uint &i, REF
         // An inferred block static is typed by its enclosing body.
         ++i;
         type = instance;
+    } else if (t.kind == ConstexprSpec) {
+        if (!t.high) return None;
+        type = t.numberType;
+        extent = t.value;
+        i = t.high;
     } else if (typeQuery(t.kind)) {
         // A query is bound once by its owning parser. The earlier typedef
         // pass only needs the end of the specifier to find its declarators.
@@ -718,6 +746,9 @@ MC_NOINLINE inline bool pathIndex(DEV const Records *r, DEV const Token *ts, REF
         Token t = ts[i++];
         if (enumerator(t)) {
             if (!e.push(enumLiteral(r, ts, t))) return false;
+        } else if (objectBinding(t)) {
+            ConstValue v = objectLiteral(r, ts, objectBinding(t));
+            if (!v.type || !e.push(v)) return false;
         } else if (!e.add(t.kind, numberBits(t), t.numberType)) return false;
     }
     if (!e.add(ConstantEnd, 0, 0)) return false;

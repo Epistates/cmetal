@@ -7,12 +7,13 @@ namespace mc {
 // publishing the new name or computing the next field offset.
 MC_NOINLINE inline Diagnostic typeConstant(DEV Records *r, DEV const uchar *src, DEV Token *ts,
                                           REF uint &i, REF uint &bits, bool bound, bool field = false, uint stop = None,
-                                          bool alignment = false) {
-    uint error = stop != None ? BadAssertion : field ? BadBitField : bound ? BadArray : EnumValue;
+                                          uint purpose = StaticAssert) {
+    uint error = purpose == ConstexprSpec ? BadConstexpr : stop != None ? BadAssertion : field ? BadBitField : bound ? BadArray : EnumValue;
     ConstantExpression expression = {&r->work.constants};
     expression.records = r;
     expression.gnu = r->gnu;
     expression.checkRange = bound || field || stop != None;
+    expression.addresses = purpose == ConstexprSpec;
     Field lastObject = {None, 0, 0, 0};
     uint start = i;
     for (;;) {
@@ -74,6 +75,13 @@ MC_NOINLINE inline Diagnostic typeConstant(DEV Records *r, DEV const uchar *src,
             continue;
         } else if (k == Ident || k == EnumUse) {
             if (k == Ident) bindName(r, src, ts, i, true);
+            uint id = objectBinding(ts[i]);
+            if (id) {
+                ConstValue v = objectLiteral(r, ts, id);
+                if (!v.type || !expression.push(v)) return issue(t, error);
+                ++i;
+                continue;
+            }
             if (!enumerator(ts[i]) && expression.probing()) {
                 if (!expression.push(constantValue(0, IntType, 1))) return issue(t, error);
                 ++i;
@@ -137,9 +145,11 @@ MC_NOINLINE inline Diagnostic typeConstant(DEV Records *r, DEV const uchar *src,
         }
     }
     ConstValue result = r->work.constants.values[0];
-    if (stop != None) {
+    if (purpose == ConstexprSpec) {
+        if (i != stop || result.invalid) return issue(ts[start], BadConstexpr);
+    } else if (stop != None) {
         if (i != stop || pointerOrNull(result.type) || floating(result.type)) return issue(ts[start], BadAssertion);
-        if (alignment) {
+        if (purpose == AlignSpec) {
             if (result.high || result.low > MaxAlignment || (result.low & (result.low - 1)))
                 return issue(ts[start], BadAlignment);
         } else if (!result.truth()) return issue(ts[start], AssertionFailed);
@@ -180,7 +190,7 @@ MC_NOINLINE inline Diagnostic foldAlignment(DEV Records *r, DEV const uchar *src
             if (k == ')' && !--depth) break;
             ++stop;
         }
-        Diagnostic d = typeConstant(r, src, ts, i, bytes, false, false, stop, true);
+        Diagnostic d = typeConstant(r, src, ts, i, bytes, false, false, stop, AlignSpec);
         if (d.error) return issue(ts[at], BadAlignment);
     }
     ts[at].value = bytes;
@@ -919,11 +929,12 @@ MC_NOINLINE inline Diagnostic defineRecord(DEV Records *r, DEV const uchar *src,
 
 inline Diagnostic addAlias(DEV Records *r, DEV const uchar *src, DEV Token *ts,
                            uint name, uint type, uint extent, uint end) {
-    uint prior = aliasAt(r, src, ts, ts[name], name);
+    uint prior = bindingAt(r, src, ts, ts[name], name);
     if (prior) {
         Alias a = typeAlias(r, prior - 1);
         if (a.end == end) {
             if (a.type == None || type == None) return issue(ts[name], EnumConflict);
+            if (a.type == ConstantObject || type == ConstantObject) return issue(ts[name], BadConstexpr);
             if (a.type != type || a.extent != extent || extent == DeferredBound)
                 return issue(ts[name], AliasConflict);
             ts[name].kind = AliasName;
@@ -936,7 +947,7 @@ inline Diagnostic addAlias(DEV Records *r, DEV const uchar *src, DEV Token *ts,
     uint slot = bucket(src, ts[name], MaxAliases);
     typeAlias(r, r->aliasCount) = Alias{name, type, extent, end, r->work.heads[slot]};
     r->work.heads[slot] = ++r->aliasCount;
-    ts[name].kind = type == None ? EnumName : AliasName;
+    if (type != ConstantObject) ts[name].kind = type == None ? EnumName : AliasName;
     return Diagnostic{};
 }
 
@@ -1221,6 +1232,105 @@ inline Diagnostic defineAliases(DEV Records *r, DEV const uchar *src, DEV Token 
     return Diagnostic{};
 }
 
+// The initializer must preserve the value before implicit conversion.
+// A round trip alone misses opposite signedness at 64 bits, where both
+// conversions can leave the representation unchanged.
+MC_NOINLINE inline bool exactInitializer(REF ConstValue &v, uint type) {
+    type = signatureType(type);
+    if (v.invalid || complexType(v.type) || complexType(type)) return false;
+    if (pointerOrNull(type)) {
+        if (v.truth() || !compatible(type, v.armType(), false)) return false;
+        v = ConstValue{0, pointer(type) ? None : 0, type, 0, 0, 0};
+        return true;
+    }
+    if (pointerOrNull(v.type) || (floating(v.type) && !floating(type))) return false;
+    ConstValue converted = numericConstant(v, type);
+    if (floating(type)) {
+        ConstValue back = numericConstant(converted, v.type);
+        if (back.invalid || back.bits() != v.bits()) return false;
+    } else if (converted.bits() != v.bits() ||
+               ((v.bits() >> 63) && unsignedInteger(v.type) != unsignedInteger(type))) return false;
+    v = converted;
+    return true;
+}
+
+inline uint initializerEnd(DEV const Token *ts, uint at) {
+    Delimiters d;
+    for (uint i = at; ; ++i) {
+        uint k = ts[i].kind;
+        if (d.empty() && (k == ';' || k == ',' || k == '}')) return i;
+        if (k == End || k == ';' || !d.advance(k)) return None;
+    }
+}
+
+// Fold in source order. Preserve the declarator and initializer spelling
+// for storage, diagnostics and the enclosing body's shadow checks.
+MC_NOINLINE inline Diagnostic defineConstant(DEV Records *r, DEV const uchar *src, DEV Token *ts,
+                                             uint at, uint end, REF uint &skip) {
+    uint i = at + 1, base = skipQualifiers(ts, i), type = None, extent = 0;
+    bool inferred = ts[base].kind == Auto, stars = false;
+    if (inferred) {
+        uint q = readQualifiers(ts, i);
+        ++i;
+        if ((q | readQualifiers(ts, i)) & ~ConstQual) return issue(ts[at], BadConstexpr);
+    } else {
+        if (recordWord(ts[base].kind) || ts[base].kind == Enum) {
+            Diagnostic d = ts[base].kind == Enum ? enumReference(r, src, ts, base) : bindTag(r, src, ts, base);
+            if (d.error) return d;
+        } else if (typeQuery(ts[base].kind)) earlyQuery(r, src, ts, base, end == None);
+        else bindSpecifier(r, src, ts, base);
+        type = readBase(r, ts, i, extent);
+        stars = ts[i].kind == '*';
+        type = pointers(r, ts, i, type, extent);
+        if (type == None || isVoid(type) || isVolatile(type) || (qualifiers(type) & RestrictQual) ||
+            extent || indirectValue(type) || incompleteEnum(type) || shortVector(type)) return issue(ts[at], BadConstexpr);
+    }
+    uint first = i;
+    for (;;) {
+        if (ts[i].kind != Ident || ts[i + 1].kind != '=') return issue(ts[i], BadConstexpr);
+        uint name = i++, init = i++;
+        uint stop = initializerEnd(ts, i);
+        if (stop == None || stop == i || ts[stop].kind == '}') return issue(ts[init], BadConstexpr);
+        bool braces = ts[i].kind == '{';
+        if ((inferred && braces) || ((inferred || stars) && ts[stop].kind == ',')) return issue(ts[at], BadConstexpr);
+        uint limit = stop;
+        if (braces) {
+            if (ts[--limit].kind != '}') return issue(ts[i], BadConstexpr);
+            ++i;
+            if (limit > i && ts[limit - 1].kind == ',') --limit;
+        }
+        // Reject self-reference to an explicitly typed object before its
+        // value is available. An inferred name enters scope after its value.
+        if (!inferred) {
+            Diagnostic d = addAlias(r, src, ts, name, ConstantObject, init, end);
+            if (d.error) return d;
+        }
+        ConstValue v = constantValue(0, IntType);
+        if (i < limit) {
+            uint low = 0;
+            Diagnostic d = typeConstant(r, src, ts, i, low, false, false, limit, ConstexprSpec);
+            if (d.error) return d;
+            v = r->work.constants.values[0];
+        } else if (stop != i + 1) return issue(ts[init], BadConstexpr);
+        if (inferred) {
+            type = signatureType(v.type);
+            Diagnostic d = addAlias(r, src, ts, name, ConstantObject, init, end);
+            if (d.error) return d;
+        }
+        if (!exactInitializer(v, type)) return issue(ts[init + 1], BadConstexpr);
+        ts[init].numberType = v.type;
+        ts[init].value = v.low;
+        ts[init].high = v.high;
+        skip = stop;
+        if (ts[stop].kind != ',') break;
+        i = stop + 1;
+    }
+    ts[at].high = first;
+    ts[at].numberType = qualify(type, ConstQual);
+    ts[at].value = extent;
+    return Diagnostic{};
+}
+
 // Canonicalize storage-class position before binding identifiers or tags.
 // Only cross declaration specifiers at a declaration boundary. In particular
 // an array parameter's [const static N] must stay inside its brackets.
@@ -1263,7 +1373,8 @@ inline void prepareDeclarations(DEV Unit *u, DEV const uchar *src, DEV Token *ts
         for (uint i = chunks[b].first; i < end; ++i) {
             Token storage = ts[i];
             if (storage.kind != Static && storage.kind != Extern && storage.kind != Typedef &&
-                !functionSpecifier(storage.kind) && storage.kind != ThreadSpec && !automaticWord(storage.kind)) continue;
+                !functionSpecifier(storage.kind) && storage.kind != ThreadSpec && storage.kind != ConstexprSpec &&
+                !automaticWord(storage.kind)) continue;
             uint start = i;
             while (start && qualifierWord(ts[start - 1].kind)) --start;
             if (start && ts[start - 1].kind == Ident) {
@@ -1276,24 +1387,28 @@ inline void prepareDeclarations(DEV Unit *u, DEV const uchar *src, DEV Token *ts
             }
             // A block binding always uses the explicit storage token,
             // even with preceding function or thread-local specifiers.
-            if (storage.kind == Static || storage.kind == Extern)
+            if (storage.kind == Static || storage.kind == Extern || storage.kind == Register)
                 while (start && (ts[start - 1].kind == ThreadSpec || functionSpecifier(ts[start - 1].kind) ||
+                                 ts[start - 1].kind == ConstexprSpec ||
                                  (u->version >= C23 && ts[start - 1].kind == Auto)))
                     --start;
+            if (storage.kind == ConstexprSpec && start && ts[start - 1].kind == Auto) --start;
             if (start == i) continue;
             uint prev = start ? ts[start - 1].kind : ';';
             if (prev != ';' && prev != PackEnd && prev != '{' && prev != '}' && prev != '(' &&
                 !functionSpecifier(prev) && !((functionSpecifier(storage.kind) || storage.kind == ThreadSpec) &&
                                     (prev == Static || prev == Extern)) &&
+                !(storage.kind == ConstexprSpec && (prev == Static || prev == Register)) &&
                 !(prev == ',' && storage.kind == Register)) continue;
             // Retain original source positions for diagnostics. Keep the
             // type pass's chunk hints valid across a split declaration.
             for (uint j = i; j > start; --j) {
                 uint k = ts[j - 1].kind;
-                if (recordWord(k) || k == Enum) chunks[ts[j].pos / ChunkSize].flags |= HasTypes;
+                if (recordWord(k) || k == Enum || k == ConstexprSpec) chunks[ts[j].pos / ChunkSize].flags |= HasTypes;
                 ts[j] = ts[j - 1];
             }
-            if (storage.kind == Typedef) chunks[ts[start].pos / ChunkSize].flags |= HasTypes;
+            if (storage.kind == Typedef || storage.kind == ConstexprSpec)
+                chunks[ts[start].pos / ChunkSize].flags |= HasTypes;
             ts[start] = storage;
         }
     }
@@ -1323,6 +1438,13 @@ inline void layoutRecords(DEV Unit *u, DEV Records *r, DEV const uchar *src, DEV
             depth += int(k == '{') - int(k == '}');
             if (i < skip) continue;
             r->blockScope = uint(depth > 0);
+            if (k == ConstexprSpec) {
+                uint scope = depth ? bodyEnd(ts, chunks, i + 1, u->tokens) : None;
+                if (depth && scope == None) { u->diag = issue(ts[i], BadBrace); return; }
+                u->diag = defineConstant(r, src, ts, i, scope, skip);
+                if (u->diag.error) return;
+                continue;
+            }
             if (k == AlignSpec) {
                 u->diag = foldAlignment(r, src, ts, i);
                 if (u->diag.error) return;
