@@ -493,7 +493,8 @@ inline void bindName(DEV const Records *r, DEV const uchar *src, DEV Token *ts, 
         ts[at].numberType = a.extent;
         if (ordered) ts[at].kind = EnumUse;
     } else if (a.type == ConstantObject) {
-        if (!ts[a.extent].numberType) return; // aggregate or unfinished definition
+        Token init = ts[a.extent];
+        if (!init.numberType && (!init.high || ts[at + 1].kind != '.')) return;
         // Keep the name available as an ordinary lvalue, e.g. &object.
         // Preserve uses folded before the owning body was parsed.
         if (ordered || !ts[at].numberType)

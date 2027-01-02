@@ -648,6 +648,50 @@ def c23_constexpr_aggregates():
     print("ok   C23 constexpr arrays and records, nested designators, exact values and recursive qualifications")
 
 
+def c23_constexpr_members():
+    unit = source("members.c", """
+        struct Range { int start, end; };
+        struct Box { struct Range x, y; double scale; };
+        constexpr int base = 2;
+        constexpr struct Box limits = { .y = { -base, 9 }, .x = { .end = base * 4 }, .scale = 0.5 };
+        constexpr struct Range derived = { limits.y.end, limits.x.end };
+        constexpr double scale = limits.scale * 3;
+        static_assert(limits.x.start == 0);
+        static_assert(derived.end == 8 && derived.start == 9);
+        static const int *p = &limits.y.start;
+        static int check(int base) {
+            constexpr int n = limits.y.start;
+            static_assert(n == -2);
+            constexpr struct Range copy = { .start = n, .end = limits.x.end };
+            static int value = copy.start + 1;
+            switch (base) {
+                case copy.end: return value;
+                default: return base;
+            }
+        }
+        int main(void) {
+            if (check(8)!=-1 || check(3)!=3 || *p!=-2 || scale!=1.5) return 1;
+            if (limits.x.end != derived.end || limits.y.end != 9) return 2;
+            return 0;
+        }
+    """)
+    for tool in (CLANG + ["-O2"], CC + ["-O0"], CC + ["-O3", "-fuse-ld=metal"]):
+        run(*tool, "-std=c23", unit, "-o", "members")
+        run("./members")
+    header = "struct S { int x; }; constexpr struct S s={2};"
+    for code in (
+        "constexpr int m=s.missing;",
+        "constexpr struct S t={.x=t.x};",
+        "int f(struct S s){constexpr int k=s.x; return k;}",
+        "int f(struct S s){static_assert(s.x==2);return 0;}",
+        "int f(struct S s){enum{M=s.x};return M;}",
+    ):
+        path = source("invalid.c", header + code)
+        run(*CLANG, "-std=c23", "-c", path, fails=True)
+        run(*CC, "-std=c23", "-c", path, fails=True)
+    print("ok   C23 nested constexpr fields, omitted members, conversions and definition scope")
+
+
 def c23_diagnostics():
     for code in (
         "const auto a=3; int main(){a=4;}", "int f(){const auto s=\"a\"; s=\"b\";return 0;}",

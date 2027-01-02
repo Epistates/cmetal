@@ -2323,8 +2323,13 @@ struct Parser {
     MC_NOINLINE ConstValue constantItem(InitFrame item) {
         uint start = i, stop = initializerEnd(ts, i);
         if (stop == None || record(item.type)) { fail(BadConstexpr); return ConstValue{}; }
-        ConstValue v = integerConstant(false, stop, false, false, ConstexprSpec);
-        if (result.diag.error) return ConstValue{};
+        Token mark = ts[i - 1];
+        ConstValue v = {mark.value, mark.high, mark.numberType, 0, 0, 0};
+        if (v.type) i = stop;
+        else {
+            v = integerConstant(false, stop, false, false, ConstexprSpec);
+            if (result.diag.error) return ConstValue{};
+        }
         uint width = fieldWidth(item.bits);
         if (!exactInitializer(v, item.type) || (width && width < 64 &&
             ((v.bits() + (unsignedInteger(item.type) ? 0 : U64(1) << (width - 1))) >> width))) {
@@ -2581,8 +2586,9 @@ struct Parser {
             uint id = constantObject(i, localScope);
             if (id) {
                 ConstValue v = objectLiteral(records, ts, id);
-                ++i;
-                return v.type && expression.push(v);
+                if (v.type) ++i;
+                else if (!constantMember(records, src, ts, id, i, v)) return false;
+                return expression.push(v);
             }
         }
         if (k == OffsetOf || k == AlignOf) {

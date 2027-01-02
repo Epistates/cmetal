@@ -3,6 +3,93 @@
 
 namespace mc {
 
+// The initializer must preserve the value before implicit conversion.
+// A round trip alone misses opposite signedness at 64 bits, where both
+// conversions can leave the representation unchanged.
+MC_NOINLINE inline bool exactInitializer(REF ConstValue &v, uint type) {
+    type = signatureType(type);
+    if (v.invalid || complexType(v.type) || complexType(type)) return false;
+    if (pointerOrNull(type)) {
+        if (v.truth() || !compatible(type, v.armType(), false)) return false;
+        v = ConstValue{0, pointer(type) ? None : 0, type, 0, 0, 0};
+        return true;
+    }
+    if (pointerOrNull(v.type) || (floating(v.type) && !floating(type))) return false;
+    ConstValue converted = numericConstant(v, type);
+    if (floating(type)) {
+        ConstValue back = numericConstant(converted, v.type);
+        if (back.invalid || back.bits() != v.bits()) return false;
+    } else if (converted.bits() != v.bits() ||
+               ((v.bits() >> 63) && unsignedInteger(v.type) != unsignedInteger(type))) return false;
+    v = converted;
+    return true;
+}
+
+inline uint initializerEnd(DEV const Token *ts, uint at) {
+    Delimiters d;
+    for (uint i = at; ; ++i) {
+        uint k = ts[i].kind;
+        if (d.empty() && (k == ';' || k == ',' || k == '}')) return i;
+        if (k == End || k == ';' || !d.advance(k)) return None;
+    }
+}
+
+// For a named structure constant, find the selected member in its
+// initializer. A later designator supersedes an earlier value. Only
+// explicit sublists are addressable here. Never guess the position after
+// brace elision, an anonymous member or a change of union alternative.
+MC_NOINLINE inline bool constantMember(DEV const Records *r, DEV const uchar *src, DEV const Token *ts,
+                                        uint id, REF uint &i, REF ConstValue &value) {
+    uint init = typeAlias(r, id - 1).extent;
+    uint type = ts[init].high;
+    uint pos = init + 1;
+    ++i;
+    while (ts[i].kind == '.') {
+        if (!record(type) || ts[i + 1].kind != Ident) return false;
+        Record tag = recordTag(r, tagIndex(type));
+        uint field = fieldIndex(r, src, ts, type, ts[i + 1]);
+        if (field == None || field < tag.first || tag.isUnion) return false;
+        Field target = recordField(r, field);
+        if (target.extent) return false;
+        i += 2;
+        if (pos != None) {
+            if (ts[pos].kind != '{') return false;
+            uint selected = None, cursor = tag.first;
+            for (uint j = pos + 1; ts[j].kind != '}';) {
+                if (ts[j].kind == '.') {
+                    if (ts[j + 1].kind != Ident || ts[j + 2].kind != '=') return false;
+                    cursor = fieldIndex(r, src, ts, type, ts[j + 1]);
+                    if (cursor < tag.first) return false;
+                    j += 3;
+                }
+                if (cursor >= tag.first + tag.count) return false;
+                Field item = recordField(r, cursor);
+                if (item.name == None || ((item.extent || record(item.type)) && ts[j].kind != '{' &&
+                                          !(item.extent && stringInit(item.type, ts[j])))) return false;
+                if (cursor++ == field) selected = j;
+                uint next = initializerEnd(ts, j);
+                if (next == None || next == j) return false;
+                if (ts[next].kind == '}') break;
+                if (ts[next].kind != ',') return false;
+                j = next + 1;
+            }
+            pos = selected;
+        }
+        type = target.type;
+    }
+    if (record(type)) return false;
+    value = constantValue(0, IntType);
+    if (pos != None) {
+        while (ts[pos].kind == '{') ++pos;
+        if (ts[pos].kind != '}') {
+            Token t = ts[pos - 1];
+            if (!t.numberType) return false;
+            value = ConstValue{t.value, t.high, t.numberType, 0, 0, 0};
+        }
+    }
+    return exactInitializer(value, type);
+}
+
 // Enum members, field bounds and array aliases must be folded before
 // publishing the new name or computing the next field offset.
 MC_NOINLINE inline Diagnostic typeConstant(DEV Records *r, DEV const uchar *src, DEV Token *ts,
@@ -78,8 +165,9 @@ MC_NOINLINE inline Diagnostic typeConstant(DEV Records *r, DEV const uchar *src,
             uint id = objectBinding(ts[i]);
             if (id) {
                 ConstValue v = objectLiteral(r, ts, id);
-                if (!v.type || !expression.push(v)) return issue(t, error);
-                ++i;
+                if (v.type) ++i;
+                else if (!constantMember(r, src, ts, id, i, v)) return issue(t, error);
+                if (!expression.push(v)) return issue(t, error);
                 continue;
             }
             if (!enumerator(ts[i]) && expression.probing()) {
@@ -1233,35 +1321,40 @@ inline Diagnostic defineAliases(DEV Records *r, DEV const uchar *src, DEV Token 
     return Diagnostic{};
 }
 
-// The initializer must preserve the value before implicit conversion.
-// A round trip alone misses opposite signedness at 64 bits, where both
-// conversions can leave the representation unchanged.
-MC_NOINLINE inline bool exactInitializer(REF ConstValue &v, uint type) {
-    type = signatureType(type);
-    if (v.invalid || complexType(v.type) || complexType(type)) return false;
-    if (pointerOrNull(type)) {
-        if (v.truth() || !compatible(type, v.armType(), false)) return false;
-        v = ConstValue{0, pointer(type) ? None : 0, type, 0, 0, 0};
-        return true;
-    }
-    if (pointerOrNull(v.type) || (floating(v.type) && !floating(type))) return false;
-    ConstValue converted = numericConstant(v, type);
-    if (floating(type)) {
-        ConstValue back = numericConstant(converted, v.type);
-        if (back.invalid || back.bits() != v.bits()) return false;
-    } else if (converted.bits() != v.bits() ||
-               ((v.bits() >> 63) && unsignedInteger(v.type) != unsignedInteger(type))) return false;
-    v = converted;
-    return true;
-}
-
-inline uint initializerEnd(DEV const Token *ts, uint at) {
-    Delimiters d;
-    for (uint i = at; ; ++i) {
+// Resolve expressions where the structure is defined. An access from
+// another scope must not rebind identifiers or depend on the order in
+// which initializer workers happen to run. The preceding delimiter has
+// three unused payload words, enough for one unconverted scalar.
+MC_NOINLINE inline Diagnostic foldMembers(DEV Records *r, DEV const uchar *src, DEV Token *ts,
+                                         uint i, uint end) {
+    while (i < end) {
         uint k = ts[i].kind;
-        if (d.empty() && (k == ';' || k == ',' || k == '}')) return i;
-        if (k == End || k == ';' || !d.advance(k)) return None;
+        if (k == '{' || k == '}' || k == ',') { ++i; continue; }
+        if (k == '.' || k == '[') {
+            while (ts[i].kind == '.' || ts[i].kind == '[') {
+                if (ts[i].kind == '.') {
+                    if (ts[++i].kind != Ident) return issue(ts[i], BadDesignator);
+                    ++i;
+                } else if (!skipBound(ts, i)) return issue(ts[i], BadDesignator);
+            }
+            if (ts[i].kind != '=') return issue(ts[i], BadDesignator);
+            ++i;
+            continue;
+        }
+        if (k == StringToken) { do { ++i; } while (ts[i].kind == StringToken); continue; }
+        uint stop = initializerEnd(ts, i), mark = i - 1, low = 0;
+        uint before = ts[mark].kind;
+        if (stop == None || stop == i || stop > end || (before != '{' && before != '=' && before != ','))
+            return issue(ts[i], BadConstexpr);
+        Diagnostic d = typeConstant(r, src, ts, i, low, false, false, stop, ConstexprSpec);
+        if (d.error) return d;
+        ConstValue v = r->work.constants.values[0];
+        if (complexType(v.type) || (pointer(v.type) && v.truth())) return issue(ts[mark + 1], BadConstexpr);
+        ts[mark].numberType = v.type;
+        ts[mark].value = v.low;
+        ts[mark].high = v.high;
     }
+    return Diagnostic{};
 }
 
 // Fold in source order. Preserve the declarator and initializer spelling
@@ -1322,6 +1415,11 @@ MC_NOINLINE inline Diagnostic defineConstant(DEV Records *r, DEV const uchar *sr
             Diagnostic d = addAlias(r, src, ts, name, ConstantObject, init, end);
             if (d.error) return d;
             ts[init].value = ConstantObject;
+            if (!array && !extent) {
+                d = foldMembers(r, src, ts, init + 1, stop);
+                if (d.error) return d;
+                ts[init].high = type;
+            }
             skip = init + 1;
             if (ts[stop].kind != ',') break;
             i = stop + 1;
