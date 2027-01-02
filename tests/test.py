@@ -271,6 +271,7 @@ def program_tests():
 def c23_tests():
     c23.c23_abi()
     c23.c23_parameters_and_labels()
+    c23.c23_empty_initializers()
     c23.c23_preprocessing()
     c23.c23_embed()
     c23.c23_bits()

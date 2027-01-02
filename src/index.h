@@ -245,7 +245,8 @@ MC_NOINLINE inline Diagnostic readHeader(DEV const uchar *src, DEV const Token *
         // Keep the name, initializer interval and symbol ID stable. Only
         // the body can resolve a query involving a parameter or local.
         f.stride = d.lateStatic ? 0 : typeSize(records, f.type);
-        Diagnostic err = readObject(src, ts, i, d.spec.storage == Extern, f, d.arrayParams, d.lateStatic);
+        Diagnostic err = readObject(src, ts, i, d.spec.storage == Extern, f, d.arrayParams,
+                                    records->version, d.lateStatic);
         if (d.lateStatic) d.arrayParams = 0;
         return err;
     }
@@ -448,7 +449,8 @@ MC_NOINLINE inline Diagnostic staticCompounds(DEV Unit *u, DEV const uchar *src,
         if (i != brace - 1) return issue(ts[i], BadType);
         f.init = brace;
         f.end = bodyEnd(ts, chunks, brace + 1, end);
-        if (f.end == None || f.end > end || f.end == brace + 2) return issue(ts[brace], StaticInit);
+        if (f.end == None || f.end > end ||
+            (f.end == brace + 2 && (records->version < C23 || f.extent == None))) return issue(ts[brace], StaticInit);
         f.local = 1;
         f.storage = Initialized;
         f.stride = typeSize(records, f.type);

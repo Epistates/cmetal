@@ -345,7 +345,7 @@ inline bool resumeConstant(REF ConstantExpression &e, REF uint &i, DEV const Gen
 // Capture the initializer range and array extent before parsing any uses.
 // The parser will evaluate the elements after all file names are known.
 inline Diagnostic readObject(DEV const uchar *src, DEV const Token *ts, uint i, bool external,
-                             REF Symbol &f, REF uint &rows, bool pending = false) {
+                             REF Symbol &f, REF uint &rows, uint version, bool pending = false) {
     if (isVoid(f.type)) return issue(ts[f.name], BadType);
     f.storage = external ? Imported : Tentative;
     f.initialBase = f.name;
@@ -390,7 +390,8 @@ inline Diagnostic readObject(DEV const uchar *src, DEV const Token *ts, uint i, 
                 ++i;
             }
             ++i;
-            if (!count || (!pending && !f.extent && !record(f.type) && count > 1))
+            if ((!count && (version < C23 || f.extent == None)) ||
+                (!pending && !f.extent && !record(f.type) && count > 1))
                 return issue(ts[f.init], StaticInit);
         } else if (f.extent && stringInit(f.type, ts[i])) {
             count = stringExtent(ts, i) - 1;
@@ -466,7 +467,7 @@ MC_NOINLINE inline bool earlyShape(DEV Records *r, DEV const uchar *src, DEV Tok
         }
         f.stride = typeSize(r, f.type);
         uint rows = 0;
-        if (readObject(src, ts, i, external, f, rows).error || f.end > stop) return false;
+        if (readObject(src, ts, i, external, f, rows, r->version).error || f.end > stop) return false;
         if (!match) {
             i = f.end + 1;
             continue;

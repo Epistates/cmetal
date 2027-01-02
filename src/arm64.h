@@ -733,10 +733,22 @@ struct Arm64 {
     void allocateArray(Op op) {
         // A row with a runtime stride has already been measured in
         // full. Round only the allocation, keeping sizeof exact.
-        if (op.arg >> 8) measureArray(op.slot, op.arg >> 8, 0);
+        uint stride = (op.arg & ~ZeroAllocation) >> 8;
+        if (stride) measureArray(op.slot, stride, 0);
         else load(15, sizeSlot(op.slot));
         word32(0x91003defu); // add x15, x15, #15
         word32(0x927cedefu); // and x15, x15, #-16
+        if (op.arg & ZeroAllocation) {
+            // C23 empty initialization also probes the stack. Clear every
+            // new 16-byte chunk above the outgoing argument area once.
+            word32(0x910003f0u | (outgoing << 10)); // add x16, sp, #outgoing
+            word32(0xd10043ffu); // sub sp, sp, #16
+            word32(0xa9bf7e1fu); // stp xzr, xzr, [x16, #-16]!
+            word32(0xf10041efu); // subs x15, x15, #16
+            word32(0x54ffffa1u); // b.ne .-12
+            store(16, op.arg & 255);
+            return;
+        }
         // Probe the stack at each 4 KiB step as for large fixed frames.
         word32(0xf14005ffu); // cmp x15, #4096
         word32(0x540000a3u); // b.lo .+20

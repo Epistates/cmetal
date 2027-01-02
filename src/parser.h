@@ -24,6 +24,7 @@ enum Opcode : uint {
     VectorMemory, LabelAddress, LabelTarget, IndirectJump, ThreadAddress, EnterExpr, ExitExpr, TempOffset
 };
 static_assert(uint(NoreturnSpec) < uint(Literal), "tokens must not overlap IR opcodes");
+enum : uint { ZeroAllocation = 1u << 31 };
 struct Op {
     // Until lowering, pc stores a call or argument offset, a string's
     // byte count, a pointer stride or the high word of a literal or case value.
@@ -2078,6 +2079,10 @@ struct Parser {
         return false;
     }
 
+    bool emptyInitializer() const {
+        return kind() == '{' && records->version >= C23 && ts[i + 1].kind == '}';
+    }
+
     // The closest explicit brace owns each designation. Intermediate
     // fields and array indices push implicit frames so a following
     // positional item can continue from the selected subobject.
@@ -2096,7 +2101,11 @@ struct Parser {
                 --level;
             }
             if (take('}')) {
-                if (!scratch->aggregates[level - 1].count) { fail(ArrayInit); return false; }
+                DEV const InitFrame &frame = scratch->aggregates[level - 1];
+                if (!frame.count && (records->version < C23 || frame.extent == None)) {
+                    fail(ArrayInit);
+                    return false;
+                }
                 --level;
                 continue;
             }
@@ -2178,9 +2187,12 @@ struct Parser {
             uint bytes = item.bits ? fieldBytes(item.bits) :
                          objectSize(item.type) * (item.extent ? item.extent : 1);
             if (storage != None) replaceStatic(storage, item, bytes * item.copies);
-            else if (scratch->aggregates[root].filled == None && (item.extent || record(item.type)))
+            else if (scratch->aggregates[root].filled == None && (item.extent || indirectValue(item.type)))
                 markBytes(root, item.offset, bytes, false);
             if (item.extent && stringInit(item.type, ts[i])) return true;
+            // A scalar override can replace one bit-field or one element
+            // of a string. Write an explicit zero through its normal path.
+            if (!item.extent && !indirectValue(item.type) && emptyInitializer()) return true;
             if (take('{')) {
                 if (level == MaxFrames - heldInits) { fail(DeepNesting); return false; }
                 scratch->aggregates[level++] = item;
@@ -2260,6 +2272,14 @@ struct Parser {
         if (end > start) emit(ZeroArray, start, record(type) || row(type) ? 0 : widthShift(type), end - start);
     }
 
+    void initializeZero(Expr lhs) {
+        i += 2;
+        push(Literal, 0, lhs.type);
+        if (result.diag.error) return;
+        writeValue(lhs.type, lhs.place, false, lhs.copies);
+        --depth;
+    }
+
     // The expression stack below base belongs to the surrounding call,
     // assignment or initializer. Only the top two slots hold this item.
     MC_NOINLINE bool nextLocalItem(REF uint &level, REF Expr &lhs, uint index = 0, uint base = 0) {
@@ -2282,9 +2302,7 @@ struct Parser {
                 push(ArrayAddress, offset, item.type + Pointer);
                 uint place = bitLocation(item.bits, item.type) | FieldInitial | (mask << 16);
                 lhs = Expr{bitValueType(item.bits, item.type), place, 0};
-                return true;
-            }
-            if (!item.extent) {
+            } else if (!item.extent) {
                 uint size = objectSize(item.type) * item.copies;
                 if (sparse) markBytes(index, offset, size, true);
                 else root.filled = offset + size;
@@ -2292,17 +2310,21 @@ struct Parser {
                 if (!list && !result.diag.error) ir[result.ops - 1].pc = vectorHome(item.type);
                 lhs = Expr{item.type, Indirect, 0};
                 lhs.copies = item.copies;
-                return true;
+            } else {
+                if (!stringInit(item.type, ts[i])) { fail(ArrayInit); return false; }
+                uint width = stringWidth(ts[i]), capacity = item.extent * width;
+                uint bytes = stringLiteral();
+                if (bytes == capacity + width) bytes = capacity;
+                if (bytes > capacity) { fail(ArrayInit); return false; }
+                if (sparse) markBytes(index, offset, bytes, true);
+                else root.filled = offset + bytes;
+                emit(CopyString, offset, base, bytes);
+                if (!list || result.diag.error) break;
+                continue;
             }
-            if (!stringInit(item.type, ts[i])) { fail(ArrayInit); return false; }
-            uint width = stringWidth(ts[i]), capacity = item.extent * width;
-            uint bytes = stringLiteral();
-            if (bytes == capacity + width) bytes = capacity;
-            if (bytes > capacity) { fail(ArrayInit); return false; }
-            if (sparse) markBytes(index, offset, bytes, true);
-            else root.filled = offset + bytes;
-            emit(CopyString, offset, base, bytes);
-            if (!list || result.diag.error) break;
+            if (!emptyInitializer()) return true;
+            initializeZero(lhs);
+            if (result.diag.error) return false;
         }
         return false;
     }
@@ -3007,6 +3029,8 @@ struct Parser {
                 entry.value = i;
                 entry.width = 0;
                 if (stringExtent(ts, i) - 1 > item.extent) { fail(ArrayInit); return; }
+            } else if (emptyInitializer()) {
+                i += 2;
             } else if (record(item.type) || !staticScalar(item.type, entry, imaginary)) {
                 fail(StaticInit);
                 return;
@@ -3084,7 +3108,7 @@ struct Parser {
         s.extent = extent;
         s.stride = objectSize(type);
         uint pos = s.init ? s.init - 1 : s.end, rows = 0;
-        Diagnostic d = readObject(src, ts, pos, false, s, rows);
+        Diagnostic d = readObject(src, ts, pos, false, s, rows, records->version);
         if (d.error) { result.diag = d; return; }
         uint alignment = objectAlignment(type);
         if (!validAlignment(s.attrs.alignment, alignment)) { fail(BadAlignment); return; }
@@ -3162,7 +3186,12 @@ struct Parser {
                 result.addressed = 1;
                 result.volatileSlots[var / 32] |= 1u << (var % 32);
             }
-            if (take('=')) initializer = Expr{type, var, 0};
+            if (take('=')) {
+                if (emptyInitializer()) {
+                    depth = 0;
+                    initializeZero(Expr{type, var, 0});
+                } else initializer = Expr{type, var, 0};
+            }
         }
     }
     // Read the name before its bound, but add it to the scope only after
@@ -3321,20 +3350,24 @@ struct Parser {
         if (count == None) { fail(BadArray); return; }
         finishDeclarator(ts, i, name);
         if (!localAlignment(spec, type)) return;
-        if (kind() == '=') { fail(VariableInit); return; }
+        bool zero = take('=');
+        if (zero) {
+            if (!emptyInitializer()) { --i; fail(VariableInit); return; }
+            i += 2;
+        }
         if (kind() == '[') { fail(BadArray); return; }
         uint slot = allocationSlot();
         uint var = live++;
         scratch->locals[var] = Local{name, type + Pointer, None, DynamicSize | slot, None, spec.storage == Register};
         if (live > result.locals) result.locals = live;
         if (slot + 1 > result.dynamicArrays) result.dynamicArrays = slot + 1;
-        // The compact AllocateArray encoding has 24 bits for a stride.
+        // The compact AllocateArray encoding has 23 bits for a stride.
         // Larger or runtime values use an explicit size calculation.
-        if (stride > 0xffffffu || count != DeferredBound) {
+        if (stride > 0x7fffffu || count != DeferredBound) {
             emit(MeasureArray, stride, slot, count == DeferredBound ? 0 : count);
             stride = 0;
         }
-        allocation = emit(AllocateArray, (stride << 8) | var, slot, allocation);
+        allocation = emit(AllocateArray, (zero ? ZeroAllocation : 0) | (stride << 8) | var, slot, allocation);
     }
 
     void caseInterval(uint name, U64 low, U64 high) {

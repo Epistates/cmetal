@@ -92,6 +92,84 @@ int main(void) {
     print("ok   C23 unnamed parameters, evaluated bounds, ABI slots and labels as block items")
 
 
+def c23_empty_initializers():
+    unit = source("empty23.c", r"""
+#include <stdint.h>
+#include <stddef.h>
+struct Entry { unsigned a:3,b:5; int count; int *ptr; double weight; };
+static struct Entry item = {.a=3,.b=27,.count=5,.ptr=&item.count,.a={},.count={},.ptr={}};
+static int *p = {};
+static bool ready = {};
+static _Complex double pair = {};
+static struct Entry *root = &(struct Entry){};
+// Apple Clang cannot lower this static string override.
+#ifdef __CMETAL__
+static char text[1][6] = {"hello", [0][2]={}};
+#else
+static char text[1][6] = {"he\0lo"};
+#endif
+static int sizes;
+static int size(int n) { ++sizes; return n; }
+static int check(long a,long b,long c,long d,long e,long f,long g,long h,long i,long j) {
+    return a+b+c+d+e+f+g+h+i+j != 55;
+}
+static int arrays(int n) {
+    volatile long guard = 0xabcdef;
+    int start = sizes;
+    unsigned char a[size(n)] = {};
+    int m[2][size(n)] = {};
+    typedef int Row[n];
+    Row q = {};
+    struct Entry entries[n] = {};
+    if (sizes - start != 2 || sizeof a != n || sizeof m != 8*n || sizeof q != 4*n) return 1;
+#ifdef __CMETAL__
+    if (((uintptr_t)a | (uintptr_t)m | (uintptr_t)entries) & 15) return 2;
+#endif
+    if (check(1,2,3,4,5,6,7,8,9,10)) return 3;
+    unsigned char *bytes = (unsigned char *)entries;
+    for (size_t j=0; j<sizeof entries; ++j) if (bytes[j]) return 4;
+    for (int i=0;i<n;++i) {
+        if (a[i] || m[0][i] || m[1][i] || q[i] || entries[i].a || entries[i].b ||
+            entries[i].count || entries[i].ptr || entries[i].weight) return 4;
+        a[i]=43; m[0][i]=17; m[1][i]=-2; q[i]=-1; entries[i].weight=1.;
+    }
+    return guard != 0xabcdef;
+}
+int main(void) {
+    double d = {};
+    bool b = {};
+    int *ip = {};
+    nullptr_t nil = {};
+    volatile long x = {};
+    _Alignas(16) double y = {};
+    int m[3][2] = {{}, {3,5}, {}};
+    static int internal[4] = {};
+    struct Entry local = {.a=1,.b=12,.count=9,.ptr=&local.count,.a={},.count={},.ptr={}};
+    struct Entry blank = {};
+    int *q = (int[4]){};
+    char msg[1][6] = {"hello", [0][2]={}};
+    if (ready || p || pair || d || b || ip || nil || x || y || (int){} || internal[3]) return 6;
+    if (item.a || item.b != 27 || item.count || item.ptr || local.a || local.b != 12 ||
+        local.count || local.ptr || blank.b || root->count || root->ptr || blank.weight) return 7;
+    if (m[0][0] || m[1][1] != 5 || m[2][1] || q[0] || q[3]) return 8;
+    if (msg[0][2] || msg[0][3] != 'l' || text[0][2] || text[0][4] != 'o') return 9;
+    for (int n = 1; n < 5000; n = n * 3 + 1)
+        if (arrays(n) || arrays(n)) return 10;
+    return 0;
+}
+""")
+    for tool in (CLANG, *([*CC, f"-O{n}"] for n in range(4))):
+        run(*tool, "-std=c23", unit, "-o", "empty23")
+        run("./empty23")
+    for code in ("int a[] = {};", "void f(void){int a[] = {};}", "int *p = (int[]){};",
+                 "int f(void){return *(int[]){};}", "void f(int n){int a[n] = {0};}"):
+        path = source("empty-reject.c", code)
+        run(*CC, "-std=c23", "-c", path, fails=True)
+    for code in ("int a = {};", "void f(void){int x = {};}", "void f(int n){int a[n] = {};}"):
+        run(*CC, "-std=c17", "-c", source("empty-reject.c", code), fails=True)
+    print("ok   C23 empty initialization, overrides, padding, variable rows and exact dynamic sizes")
+
+
 def c23_preprocessing():
     macros = r"""
 #define EMPTY
