@@ -70,7 +70,7 @@ inline void usage(FILE *out) {
               "  --repeat N  repeat each batch with cached buffers and pipelines, write once\n", out);
 }
 
-inline bool needsPreprocessing(const std::string &source) {
+inline bool needsPreprocessing(std::string_view source) {
     if (source.find('#') != std::string::npos || source.find("\\\n") != std::string::npos ||
         source.find("\\\r") != std::string::npos || source.find("_Pragma") != std::string::npos) return true;
     if (source.find("__") != std::string::npos)
@@ -79,11 +79,11 @@ inline bool needsPreprocessing(const std::string &source) {
     return false;
 }
 
-// A library caller can provide one named source buffer and receive its
-// final object directly. Includes still resolve against the virtual path.
+// Buffer storage belongs to the caller. Each source keeps its own result
+// even when its neighbors fail during preprocessing or code generation.
 struct MemoryInput {
     std::string_view source;
-    std::string &object;
+    std::string &object, &facts, &error;
 };
 
 inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependencies &deps,
@@ -111,24 +111,40 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
             for (size_t m = 0; m < slot; ++m)
                 writeOutput(objects[m], compiler.memberBytes(m));
         }
-        if (memory) memory->object.assign(product.bytes);
+        if (memory) memory[slot].object.assign(product.bytes);
         else writeOutput(objects[slot], product.bytes);
     };
-    std::vector<std::string> sources;
-    sources.reserve(opts.batchSize);
-    size_t first = 0, bytes = 0;
-    auto flush = [&]() -> bool {
+    std::vector<std::string> disk;
+    if (!memory) disk.reserve(opts.batchSize);
+    auto group = [&](size_t first, size_t count) -> bool {
         @autoreleasepool {
+            auto source = [&](size_t k) -> std::string_view {
+                return memory ? memory[first + k].source : std::string_view(disk[k]);
+            };
+            auto diagnostic = [&](size_t k, auto report) {
+                if (!memory) {
+                    report(err);
+                    return false;
+                }
+                CapturedStream message;
+                report(message.file());
+                memory[first + k].error.assign(message.closeBytes());
+                return true;
+            };
             SourceStore store(opts.includeDirs, opts.systemDirs, opts.embedDirs, opts.defines);
             // A directive in a sibling file must not impose preprocessor
             // limits or whitespace normalization on a plain C input.
-            std::vector<uint> rootIndex(sources.size(), None);
+            uint rootIndex[MaxBatchFiles];
             uint plainBytes = 0;
-            for (size_t k = 0; k < sources.size(); ++k) {
-                if (opts.skipCompile() || !opts.defines.empty() || needsPreprocessing(sources[k])) {
+            for (size_t k = 0; k < count; ++k) {
+                auto bytes = source(k);
+                if (opts.skipCompile() || !opts.defines.empty() || needsPreprocessing(bytes)) {
                     rootIndex[k] = uint(store.roots.size());
-                    store.addRoot(inputs[first + k], sources[k], memory != nullptr);
-                } else plainBytes += uint(sources[k].size()) + 1;
+                    store.addRoot(inputs[first + k], bytes, memory != nullptr);
+                } else {
+                    rootIndex[k] = None;
+                    plainBytes += uint(bytes.size()) + 1;
+                }
             }
             const bool pp = !store.roots.empty();
             const size_t firstHeader = store.files.size();
@@ -140,36 +156,43 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
                 @autoreleasepool {
                     std::vector<Prepared> prepared;
                     std::vector<CompilerInput> code;
-                    code.reserve(sources.size());
-                    if (pp) {
-                        prepared = compiler.preprocess(store, 0, uint(store.roots.size()));
-                        for (uint k = 0; k < sources.size(); ++k) {
-                            uint root = rootIndex[k];
-                            if (root == None) {
-                                code.push_back({sources[k]});
-                                continue;
-                            }
-                            auto &actual = prepared[root];
-                            if (opts.verify) {
-                                auto expected = reference.preprocess(store, root, 1, false);
-                                auto &other = expected[0];
-                                if (!actual.same(other))
-                                    throw VerificationFailure("Metal/CPU preprocessing mismatch for " +
-                                                             inputs[first + k].string());
-                            }
-                            // Compile the successful prefix first to retain input-order diagnostics.
-                            if (actual.diag.error) break;
-                            if (j + 1 == opts.repeat) deps.record(first + k, store, root, actual);
-                            code.push_back(actual.input());
+                    code.reserve(count);
+                    // Keep the original slot of each compiled input. A failed
+                    // macro expansion can leave holes in a batch of buffers.
+                    size_t slots[MaxBatchFiles];
+                    if (pp) prepared = compiler.preprocess(store, 0, uint(store.roots.size()));
+                    for (size_t k = 0; k < count; ++k) {
+                        uint root = rootIndex[k];
+                        slots[code.size()] = k;
+                        if (root == None) {
+                            code.push_back({source(k)});
+                            continue;
                         }
-                        if (opts.verify) compiler.verifyNormalization(reference, store);
-                    } else for (const auto &source : sources) code.push_back({source});
+                        auto &actual = prepared[root];
+                        if (opts.verify) {
+                            auto expected = reference.preprocess(store, root, 1, false);
+                            if (!actual.same(expected[0]))
+                                throw VerificationFailure("Metal/CPU preprocessing mismatch for " +
+                                                         inputs[first + k].string());
+                        }
+                        if (actual.diag.error) {
+                            // A file request must still check its successful
+                            // prefix first to retain input-order diagnostics.
+                            if (!memory) break;
+                            diagnostic(k, [&](FILE *out) { store.report(out, actual.diag); });
+                            continue;
+                        }
+                        if (j + 1 == opts.repeat) deps.record(first + k, store, root, actual);
+                        code.push_back(actual.input());
+                    }
+                    if (pp && opts.verify) compiler.verifyNormalization(reference, store);
                     DebugInputs debug;
                     if (!opts.skipCompile()) {
                         if (opts.code.debug) {
-                            for (size_t k = 0; k < code.size(); ++k) {
+                            for (size_t i = 0; i < code.size(); ++i) {
+                                size_t k = slots[i];
                                 uint root = rootIndex[k];
-                                if (root == None) debug.plain(inputs[first + k], sources[k]);
+                                if (root == None) debug.plain(inputs[first + k], source(k));
                                 else debug.expanded(store, root, prepared[root]);
                             }
                         }
@@ -182,9 +205,8 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
                             while (end < code.size() && size + code[end].size() <= BatchBytes)
                                 size += code[end++].size();
                             auto part = compiler.compile(code.data() + base, uint(end - base), debug, base);
-                            if (opts.verify) compiler.verifyPrefixes(code.data() + base, uint(end - base));
                             for (size_t k = base; k < end; ++k) {
-                                size_t slot = first + k;
+                                size_t index = slots[k], slot = first + index;
                                 const auto &product = part[k - base];
                                 const Unit &unit = product.unit;
                                 Diagnostic d = unit.diag;
@@ -198,11 +220,15 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
                                         throw VerificationFailure("Metal/CPU mismatch for " + inputs[slot].string());
                                 }
                                 if (d.error) {
-                                    if (rootIndex[k] != None) {
-                                        d.pos = prepared[rootIndex[k]].origin(d.pos);
-                                        store.report(err, d);
-                                    } else diagnose(err, inputs[slot].string(), sources[k], d);
-                                    return false;
+                                    if (!diagnostic(index, [&](FILE *out) {
+                                        uint root = rootIndex[index];
+                                        if (root == None) diagnose(out, inputs[slot].string(), source(index), d);
+                                        else {
+                                            d.pos = prepared[root].origin(d.pos);
+                                            store.report(out, d);
+                                        }
+                                    })) return false;
+                                    continue;
                                 }
                                 if (j + 1 != opts.repeat) continue;
                                 std::string row;
@@ -212,37 +238,66 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
                                 if (program.active())
                                     program.remember(slot, session, uint(k - base), code[k].text, product, check, std::move(row));
                                 else {
-                                    text += row;
+                                    if (memory) memory[slot].facts = std::move(row);
+                                    else text += row;
                                     save(slot, product, check);
                                 }
                             }
                         }
                     }
-                    if (code.size() < sources.size()) {
+                    if (!memory && code.size() < count) {
                         store.report(err, prepared[rootIndex[code.size()]].diag);
                         return false;
                     }
                     if (opts.preprocessOnly && j + 1 == opts.repeat) text = code[0].text;
                 }
             }
+            if (memory) return true;
             for (size_t id = firstHeader; id < store.files.size(); ++id)
                 if (const auto *path = store.inputPath(id)) files.input(*path);
             for (size_t id = 0; id < store.probeCount(); ++id)
                 files.input(*store.inputPath(mc::pp::MaxFiles + id));
         }
-        first += sources.size();
-        sources.clear();
-        bytes = 0;
         return true;
     };
-    for (const auto &input : inputs) {
-        auto source = memory ? std::string(memory->source) : readSource(input);
-        if (!sources.empty() && bytes + source.size() > BatchBytes && !flush()) return false;
-        bytes += source.size();
-        sources.push_back(std::move(source));
-        if (sources.size() == opts.batchSize && !flush()) return false;
+    // Header lookup can depend on the private file of a single input.
+    // Isolate just the affected group. Never mask verification or device
+    // failures, and keep ordinary diagnostics on the single-pass path.
+    auto run = [&](auto &self, size_t first, size_t count) -> bool {
+        auto failed = [&](const std::exception &e) {
+            if (!memory) throw;
+            if (count == 1) memory[first].error = std::string("cmetal: error: ") + e.what() + "\n";
+        };
+        try {
+            return group(first, count);
+        } catch (const SourceError &e) {
+            failed(e);
+        } catch (const fs::filesystem_error &e) {
+            failed(e);
+        }
+        if (count == 1) return true;
+        ++compiler.counts.splits;
+        size_t half = count / 2;
+        return self(self, first, half) && self(self, first + half, count - half);
+    };
+    size_t first = 0, count = 0, bytes = 0;
+    auto flush = [&]() {
+        bool ok = run(run, first, count);
+        first += count;
+        disk.clear();
+        count = bytes = 0;
+        return ok;
+    };
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        std::string file;
+        if (!memory) file = readSource(inputs[i]);
+        size_t size = memory ? memory[i].source.size() : file.size();
+        if (count && bytes + size > BatchBytes && !flush()) return false;
+        bytes += size;
+        if (!memory) disk.push_back(std::move(file));
+        if (++count == opts.batchSize && !flush()) return false;
     }
-    if (!sources.empty() && !flush()) return false;
+    if (count && !flush()) return false;
     if (program.active()) program.finish(opts, session, err, text, save);
     return true;
 }

@@ -215,7 +215,6 @@ public:
             }
             for (uint pass = 0; pass < opts.repeat; ++pass) {
                 auto part = compiler.compile(code.data(), uint(code.size()), debug, 0);
-                if (opts.verify) compiler.verifyPrefixes(code.data(), uint(code.size()));
                 for (uint k = 0; k < part.size(); ++k) {
                     size_t i = callers[begin + k];
                     const auto &p = part[k];

@@ -22,15 +22,19 @@ namespace mc {
 inline constexpr size_t MaxStoreBytes = 32u << 20;
 namespace fs = std::filesystem;
 
+// Only input failures can be retried as individual in-memory compilations.
+// Device, resource allocation and verification failures abort the request.
+struct SourceError : std::runtime_error { using std::runtime_error::runtime_error; };
+
 inline std::string readSource(const fs::path &path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file) throw std::runtime_error("cannot read " + path.string());
+    if (!file) throw SourceError("cannot read " + path.string());
     auto length = file.tellg();
     if (length < 0 || length > std::streamoff(MaxSource))
-        throw std::runtime_error("expected a regular file of at most 16 MiB: " + path.string());
+        throw SourceError("expected a regular file of at most 16 MiB: " + path.string());
     std::string s(size_t(length), '\0');
     file.seekg(0);
-    if (!file.read(s.data(), length)) throw std::runtime_error("failed reading " + path.string());
+    if (!file.read(s.data(), length)) throw SourceError("failed reading " + path.string());
     return s;
 }
 
@@ -71,8 +75,7 @@ struct Prepared {
 // The host performs file I/O only for includes requested by an active GPU branch.
 class SourceStore {
     std::map<fs::path, uint> ids, probes;
-    fs::path virtualPath;
-    uint virtualRoot = None;
+    std::map<fs::path, uint> virtualRoots;
     struct CheckedFile { fs::path path; bool system; uint loaded; };
     std::vector<CheckedFile> checked;
     std::map<std::pair<fs::path, bool>, uint> quoteContexts;
@@ -215,9 +218,9 @@ class SourceStore {
             "int strcmp(const char *, const char *);\n"}
     };
 
-    uint append(const fs::path &path, const std::string &source, bool isSystem = false) {
+    uint append(const fs::path &path, std::string_view source, bool isSystem = false) {
         if (files.size() >= pp::MaxFiles || raw.size() + source.size() + path.native().size() + 2 > MaxStoreBytes)
-            throw std::runtime_error("preprocessor file store limit exceeded at " + path.string());
+            throw SourceError("preprocessor file store limit exceeded at " + path.string());
         uint id = uint(files.size());
         // Quote search starts in the including file's directory. Preserve
         // system status as it also controls dependency-file filtering.
@@ -247,12 +250,10 @@ public:
         if (!defines.empty()) preamble = append("<command-line>", defines);
     }
 
-    void addRoot(const fs::path &path, const std::string &source, bool memory = false) {
+    void addRoot(const fs::path &path, std::string_view source, bool memory = false) {
         uint id = append(path, source);
-        if (memory) {
-            virtualRoot = id;
-            virtualPath = fs::absolute(path).lexically_normal();
-        } else ids.emplace(fs::canonical(path), id);
+        if (memory) virtualRoots.emplace(fs::absolute(path).lexically_normal(), id);
+        else ids.emplace(fs::canonical(path), id);
         roots.push_back(id);
     }
 
@@ -267,7 +268,7 @@ public:
 
     const fs::path *inputPath(size_t id) const {
         if (id >= pp::MaxFiles) return &checked.at(id - pp::MaxFiles).path;
-        if (id == preamble || id == virtualRoot) return nullptr;
+        if (id == preamble || (!virtualRoots.empty() && id <= roots.back())) return nullptr;
         for (const auto &header : builtins)
             if (id == header.id) return nullptr;
         return &paths.at(id);
@@ -326,11 +327,16 @@ public:
             auto dir = !pos ? paths[job.parent].parent_path() :
                 isSystem ? systemDirs[pos - dirs.size() - 1] : dirs[pos - 1];
             auto path = dir / name;
-            // The caller's buffer shadows a disk file with the same spelling,
-            // including self-includes and __has_include in a virtual directory.
-            if (virtualRoot != None && fs::absolute(path).lexically_normal() == virtualPath) {
-                if (probe) return resolved(1, job.resource ? uint(files[virtualRoot].size != 0) : pos);
-                return resolved(virtualRoot, pos);
+            // Only a buffer's own name shadows the filesystem. A shared
+            // header or prefix cache cannot safely answer a root-specific
+            // lookup. Retry these rare groups with private source stores.
+            if (!virtualRoots.empty()) {
+                auto it = virtualRoots.find(fs::absolute(path).lexically_normal());
+                if (it != virtualRoots.end()) {
+                    if (roots.size() > 1) throw SourceError("include depends on a private source buffer");
+                    if (probe) return resolved(1, job.resource ? uint(files[it->second].size != 0) : pos);
+                    return resolved(it->second, pos);
+                }
             }
             std::error_code error;
             if (!fs::is_regular_file(path, error)) continue;
@@ -348,11 +354,15 @@ public:
                 auto check = probes.emplace(key, uint(checked.size()));
                 if (check.second) {
                     if (checked.size() == pp::MaxFiles)
-                        throw std::runtime_error("preprocessor header probe limit exceeded at " + path.string());
+                        throw SourceError("preprocessor header probe limit exceeded at " + path.string());
                     checked.push_back({path.lexically_normal(), isSystem, found == ids.end() ? None : found->second});
                 }
                 return resolved(pp::MaxFiles + check.first->second, answer);
             }
+            // An alias can change __FILE__ and the next quoted search path.
+            if (found != ids.end() && !virtualRoots.empty() && roots.size() > 1 &&
+                (paths[found->second] != path.lexically_normal() || system[found->second] != isSystem))
+                throw SourceError("include spelling depends on a private source buffer");
             if (found == ids.end()) {
                 uint id = append(path.lexically_normal(), readSource(path), isSystem);
                 found = ids.emplace(key, id).first;
@@ -381,7 +391,7 @@ public:
         if (it == files.begin() || d.pos >= raw.size()) throw std::runtime_error("invalid source map");
         --it;
         d.pos -= it->base;
-        std::string original(reinterpret_cast<const char *>(raw.data() + it->base), it->size);
+        std::string_view original(reinterpret_cast<const char *>(raw.data() + it->base), it->size);
         diagnose(err, paths[it - files.begin()].string(), original, d);
     }
 };

@@ -1,6 +1,11 @@
 import CMetalCore
 import Foundation
 
+private func copyBytes(_ view: cmetal_bytes) -> Data {
+    guard let bytes = view.data else { return Data() }
+    return Data(bytes: bytes, count: view.size)
+}
+
 /// A snapshot of a completed request. All byte buffers belong to the caller.
 public struct Compilation: Sendable {
     public let status: Int32
@@ -17,16 +22,47 @@ public struct Compilation: Sendable {
 
     fileprivate init(taking result: OpaquePointer) {
         defer { cmetal_result_destroy(result) }
-        func copy(_ view: cmetal_bytes) -> Data {
-            guard let bytes = view.data else { return Data() }
-            return Data(bytes: bytes, count: view.size)
-        }
+        self.init(copying: result)
+    }
+
+    fileprivate init(copying result: OpaquePointer) {
         status = cmetal_result_status(result)
-        object = copy(cmetal_result_object(result))
-        standardOutput = copy(cmetal_result_stdout(result))
-        standardError = copy(cmetal_result_stderr(result))
+        object = copyBytes(cmetal_result_object(result))
+        standardOutput = copyBytes(cmetal_result_stdout(result))
+        standardError = copyBytes(cmetal_result_stderr(result))
         pipelineCount = cmetal_result_pipelines(result)
         bufferAllocations = cmetal_result_allocations(result)
+    }
+}
+
+/// A completed request for independent sources. Check each result's status.
+/// The batch owns shared work counts and any --stats or --profile output.
+public struct CompilationBatch: Sendable {
+    public let results: [Compilation]
+    public let standardError: Data
+    public let pipelineCount: UInt64
+    public let bufferAllocations: UInt64
+    public let compilations: UInt64
+    public let retries: UInt64
+    public let dispatches: UInt64
+    public let splits: UInt64
+    public let submissions: UInt64
+
+    fileprivate init(taking owner: OpaquePointer) {
+        defer { cmetal_result_destroy(owner) }
+        results = (0..<cmetal_result_count(owner)).map { index in
+            // The C owner guarantees a child for every index in this range.
+            Compilation(copying: cmetal_result_at(owner, index)!)
+        }
+        standardError = copyBytes(cmetal_result_stderr(owner))
+        pipelineCount = cmetal_result_pipelines(owner)
+        bufferAllocations = cmetal_result_allocations(owner)
+        let counts = cmetal_result_batch_stats(owner)
+        compilations = counts.compilations
+        retries = counts.retries
+        dispatches = counts.dispatches
+        splits = counts.splits
+        submissions = counts.submissions
     }
 }
 
@@ -66,6 +102,20 @@ public final class Compiler: @unchecked Sendable {
             case .cpu: return CMETAL_MODE_CPU
             case .verify: return CMETAL_MODE_VERIFY
             }
+        }
+    }
+
+    public struct Source: Sendable {
+        public let filename: String
+        public let contents: Data
+
+        public init(filename: String, contents: Data) {
+            self.filename = filename
+            self.contents = contents
+        }
+
+        public init(filename: String, contents: String) {
+            self.init(filename: filename, contents: Data(contents.utf8))
         }
     }
 
@@ -128,6 +178,30 @@ public final class Compiler: @unchecked Sendable {
         }
     }
 
+    /// Compile independent translation units in order. Names may repeat.
+    /// Source errors remain on the corresponding results. Invalid requests
+    /// and failures of the compiler or verification throw.
+    public func compileBatch(_ sources: [Source], arguments: [String] = []) throws -> CompilationBatch {
+        guard sources.allSatisfy({ !$0.filename.utf8.contains(0) }) else {
+            throw CompilerError.invalidArgument("A source filename cannot contain a NUL byte.")
+        }
+        // Keep all pointers alive until C returns, without nesting one
+        // withUnsafeBytes closure for every input in a large batch.
+        let names = sources.map { $0.filename as NSString }
+        let buffers = sources.map { $0.contents as NSData }
+        let owner = try withExtendedLifetime((names, buffers)) {
+            let inputs = zip(names, buffers).map { name, bytes in
+                cmetal_source(filename: name.utf8String, data: bytes.bytes, size: bytes.length)
+            }
+            return try ownedResult(arguments) { argc, argv in
+                inputs.withUnsafeBufferPointer {
+                    cmetal_compile_batch(session, $0.count, $0.baseAddress, argc, argv)
+                }
+            }
+        }
+        return CompilationBatch(taking: owner)
+    }
+
     /// Run a file-based request with trusted CLI arguments, omitting argv[0].
     /// This can write files and launch Apple's linker and other native tools.
     public func run(_ arguments: [String]) throws -> Compilation {
@@ -138,6 +212,13 @@ public final class Compiler: @unchecked Sendable {
         _ arguments: [String],
         _ invoke: (Int, UnsafePointer<UnsafePointer<CChar>?>?) -> OpaquePointer?
     ) throws -> Compilation {
+        Compilation(taking: try ownedResult(arguments, invoke))
+    }
+
+    private func ownedResult(
+        _ arguments: [String],
+        _ invoke: (Int, UnsafePointer<UnsafePointer<CChar>?>?) -> OpaquePointer?
+    ) throws -> OpaquePointer {
         // One contiguous buffer keeps every C string alive for the entire
         // call and avoids a nested withCString closure per input argument.
         var bytes: [CChar] = []
@@ -154,8 +235,9 @@ public final class Compiler: @unchecked Sendable {
             return pointers.withUnsafeBufferPointer { invoke($0.count, $0.baseAddress) }
         }
         guard let result else { throw CompilerError.allocationFailed }
-        let output = Compilation(taking: result)
-        guard output.status == 0 else { throw CompilerError.failed(output) }
-        return output
+        guard cmetal_result_status(result) == 0 else {
+            throw CompilerError.failed(Compilation(taking: result))
+        }
+        return result
     }
 }

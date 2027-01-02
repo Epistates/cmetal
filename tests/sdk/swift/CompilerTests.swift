@@ -120,6 +120,57 @@ final class CompilerTests: XCTestCase {
         XCTAssertFalse(object.isEmpty)
     }
 
+    func testIndependentSources() throws {
+        let inputs: [Compiler.Source] = [
+            .init(filename: "one.c", contents: "int f(void){return 1;}"),
+            .init(filename: "two.c", contents: "#include \"cmetal-missing.h\"\n"),
+            .init(filename: "one.c", contents: "int f(void){return missing;}"),
+            .init(filename: "one.c", contents: Data("#define N 9\nint f(void){return N;}".utf8)),
+            .init(filename: "☃.c", contents: "int f(void){return 3;}"),
+        ]
+        let flags = ["-O3", "--facts", "--batch-size", "3"]
+        let session = try compiler()
+        let batch = try session.compileBatch(inputs, arguments: flags + ["--stats"])
+        XCTAssertEqual(batch.results.map(\.status), [0, 1, 1, 0, 0])
+        XCTAssertEqual(batch.compilations, 2)
+        XCTAssertEqual(batch.splits, 0)
+        XCTAssertFalse(batch.standardError.isEmpty)
+        XCTAssertEqual(batch.pipelineCount > 0, batch.dispatches > 0)
+        XCTAssertEqual(batch.pipelineCount > 0, batch.submissions > 0)
+        for (input, item) in zip(inputs, batch.results) {
+            do {
+                let single = try session.compile(input.contents, filename: input.filename, arguments: flags)
+                XCTAssertEqual(item.status, 0)
+                XCTAssertEqual(item.object, single.object)
+                XCTAssertEqual(item.standardOutput, single.standardOutput)
+                XCTAssertTrue(item.standardError.isEmpty)
+            } catch CompilerError.failed(let single) {
+                XCTAssertEqual(item.status, single.status)
+                XCTAssertEqual(item.standardError, single.standardError)
+                XCTAssertTrue(item.object.isEmpty && item.standardOutput.isEmpty)
+            }
+        }
+        XCTAssertThrowsError(try session.compileBatch(inputs, arguments: ["-o", "bad.o"]))
+        XCTAssertThrowsError(try session.compileBatch([.init(filename: "a\0b", contents: "int x;")]))
+        XCTAssertTrue(try session.compileBatch([]).results.isEmpty)
+    }
+
+    func testBatchBoundaries() throws {
+        let session = try compiler()
+        let inputs = (0..<257).map { i in
+            Compiler.Source(filename: "same.c", contents: "int f(void){return \(i);}")
+        }
+        let batch = try session.compileBatch(inputs, arguments: ["--batch-size", "256"])
+        XCTAssertEqual(batch.compilations, 2)
+        XCTAssertEqual(batch.results.count, inputs.count)
+        XCTAssertTrue(batch.results.allSatisfy { $0.status == 0 })
+        XCTAssertEqual(Set(batch.results.map(\.object)).count, inputs.count)
+        for i in [0, 255, 256] {
+            let one = try session.compile(inputs[i].contents, filename: inputs[i].filename)
+            XCTAssertEqual(batch.results[i].object, one.object)
+        }
+    }
+
     func testSessionLifetimeAndIsolation() throws {
         let source = "int f(void) { return 7; }"
         func makeObject() throws -> Data {

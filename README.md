@@ -51,7 +51,7 @@ On Apple silicon, `make bench-compare` runs the same inputs on the CPU and GPU a
 
 ## Embed the compiler
 
-Use the [C ABI or Swift package](docs/sdk.md) to compile source buffers to Mach-O objects and reuse pipelines across calls. Building the CLI, preparing an archive and using the SDK require no Python. Regression and integration tests use Python to drive native executables.
+Use the [C ABI or Swift package](docs/sdk.md) to compile source buffers to Mach-O objects and reuse pipelines across calls. An [independent batch](docs/sdk.md#independent-inputs) returns a result for each input, even when another input fails. Building the CLI, preparing an archive and using the SDK require no Python. Regression and integration tests use Python to drive native executables.
 
 ```sh
 make sdk

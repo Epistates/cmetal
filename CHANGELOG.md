@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Compile [independent in-memory sources](docs/sdk.md#independent-inputs) in C or Swift. Each input gets its own object or diagnostic, with optional function facts and shared work counts.
 - Add [`-O3`](docs/guide.md#inline-across-source-files) with loop rotation, another pass over constants after inlining and cross-file inlining for executables built from C sources. `-O1` remains the default.
 - Add [`--facts`](docs/guide.md#inspect-function-output) to report function sizes, optimization counts and direct branch targets as JSON Lines in the CLI, worker and SDK.
 - Keep scalar floating point operands and results in arm64 registers across eligible operations. Preserve each rounding step, including conversions between precisions.

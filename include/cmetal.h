@@ -23,6 +23,20 @@ typedef struct cmetal_bytes {
     size_t size;
 } cmetal_bytes;
 
+typedef struct cmetal_source {
+    const char *filename;
+    const void *data;
+    size_t size;
+} cmetal_source;
+
+typedef struct cmetal_batch_stats {
+    uint64_t compilations;
+    uint64_t retries;
+    uint64_t dispatches;
+    uint64_t splits;
+    uint64_t submissions;
+} cmetal_batch_stats;
+
 #define CMETAL_API __attribute__((visibility("default")))
 
 /* The version string has static storage. Check the ABI before creating a session. */
@@ -51,8 +65,30 @@ CMETAL_API cmetal_result *cmetal_compile(cmetal_session *session, const char *fi
                                         const void *source, size_t length,
                                         size_t argc, const char *const *argv);
 
+/* Compile independent buffers using one set of compilation flags. Each
+ * source has the same limits and include lookup as cmetal_compile. Paths
+ * may repeat. Siblings cannot serve as headers or supply definitions.
+ * A zero-length batch is valid. A nonzero count requires an input array.
+ *
+ * Success means one result per input in order. Check every child status.
+ * Invalid options and internal failures fail the parent with no children.
+ * Source errors affect only the corresponding child. --facts output lives
+ * on the child, --stats and --profile on the parent along with work counts.
+ * Borrowed child pointers remain valid until the parent is destroyed.
+ * Never destroy a child. Out-of-range lookups return NULL. */
+CMETAL_API cmetal_result *cmetal_compile_batch(cmetal_session *session, size_t count,
+                                              const cmetal_source *sources,
+                                              size_t argc, const char *const *argv);
+CMETAL_API size_t cmetal_result_count(const cmetal_result *result);
+CMETAL_API const cmetal_result *cmetal_result_at(const cmetal_result *result, size_t index);
+/* Batch totals. Compilations count code generation groups, retries count
+ * sizing retries, dispatches count encoded GPU grids and splits count
+ * groups divided for private header resolution or source store limits.
+ * Submissions count committed Metal command buffers. */
+CMETAL_API cmetal_batch_stats cmetal_result_batch_stats(const cmetal_result *result);
+
 /* Run a file-based driver request, including preprocessing, multi-file
- * compilation, archiving and linking. Arguments for both entry points are
+ * compilation, archiving and linking. Arguments for all requests are
  * borrowed UTF-8 strings without argv[0]. argv may be NULL if argc is zero.
  * Mode changes, --worker, --build and archive preparation are CLI-only.
  * File requests can write files and invoke native tools. Use trusted inputs. */
@@ -62,7 +98,7 @@ CMETAL_API cmetal_result *cmetal_run(cmetal_session *session, size_t argc, const
  * NULL means the result could not be allocated. A result outlives its session.
  * Views are immutable, valid until result destruction and not NUL-terminated.
  * Empty views are {NULL, 0}. Object bytes exist only for a successful
- * cmetal_compile. Status is zero on success, nonzero on error, -1 for NULL. */
+ * compile or batch child. Status is zero on success, nonzero on error, -1 for NULL. */
 CMETAL_API int32_t cmetal_result_status(const cmetal_result *result);
 CMETAL_API cmetal_bytes cmetal_result_object(const cmetal_result *result);
 CMETAL_API cmetal_bytes cmetal_result_stdout(const cmetal_result *result);

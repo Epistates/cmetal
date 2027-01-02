@@ -19,6 +19,8 @@ struct cmetal_result {
     int32_t status = 1;
     std::string object, out, err;
     uint64_t pipelines = 0, allocations = 0;
+    std::vector<cmetal_result> children;
+    cmetal_batch_stats counts = {};
 };
 
 namespace {
@@ -37,14 +39,22 @@ void checkString(const char *value) {
         throw std::runtime_error("expected a non-null UTF-8 string");
 }
 
-struct Input {
-    const char *filename;
-    const void *bytes;
-    size_t length;
+struct MemoryRequest {
+    const cmetal_source *sources;
+    size_t count;
+    bool batch;
 };
 
-int perform(mc::Session &driver, const Input *input, size_t argc, const char *const *argv,
-            FILE *out, FILE *err, std::string &object) {
+const char *invalidSource(const cmetal_source &s) {
+    if (!s.filename || ![NSString stringWithUTF8String:s.filename]) return "expected a non-null UTF-8 string";
+    if (!*s.filename) return "expected a source filename";
+    if (s.size > mc::MaxSource) return "expected at most 16 MiB of source";
+    if (s.size && !s.data) return "missing source bytes";
+    return nullptr;
+}
+
+int perform(mc::Session &driver, const MemoryRequest *input, size_t argc, const char *const *argv,
+            FILE *out, FILE *err, cmetal_result &result) {
     if (argc >= INT_MAX || (argc && !argv)) throw std::runtime_error("invalid compiler argument vector");
     std::vector<const char *> arguments = {"cmetal"};
     for (size_t i = 0; i < argc; ++i) {
@@ -62,22 +72,39 @@ int perform(mc::Session &driver, const Input *input, size_t argc, const char *co
     if (opts.help || opts.showVersion || !opts.inputs.empty() || !opts.lists.empty() || opts.deps.enabled ||
         !opts.objectsOnly() || !opts.output.empty() || !opts.outdir.empty())
         throw std::runtime_error("in-memory compilation accepts only compilation flags");
-    checkString(input->filename);
-    if (!*input->filename) throw std::runtime_error("expected a source filename");
-    if (input->length > mc::MaxSource) throw std::runtime_error("expected at most 16 MiB of source");
-    if (input->length && !input->bytes) throw std::runtime_error("missing source bytes");
-    opts.inputs.emplace_back(input->filename);
-    mc::MemoryInput memory{{input->bytes ? static_cast<const char *>(input->bytes) : "", input->length}, object};
-    mc::BuildFiles files;
-    mc::Dependencies deps(opts);
-    std::vector<mc::fs::path> objects;
-    std::string text;
-    if (!mc::compile(opts, driver, files, deps, objects, text, err, nullptr, &memory)) return 1;
-    if (opts.facts) mc::writeText(out, text);
+    if (input->count && !input->sources) throw std::runtime_error("missing source array");
+    if (input->batch) result.children.resize(input->count);
+    std::vector<mc::MemoryInput> buffers;
+    buffers.reserve(input->count);
+    opts.inputs.reserve(input->count);
+    for (size_t i = 0; i < input->count; ++i) {
+        const auto &s = input->sources[i];
+        auto &item = input->batch ? result.children[i] : result;
+        if (auto *message = invalidSource(s)) {
+            item.err = std::string("cmetal: error: ") + message + "\n";
+            continue;
+        }
+        opts.inputs.emplace_back(s.filename);
+        std::string_view source{s.data ? static_cast<const char *>(s.data) : "", s.size};
+        buffers.push_back({source, item.object, item.out, item.err});
+    }
+    if (!buffers.empty()) {
+        mc::BuildFiles files;
+        mc::Dependencies deps(opts);
+        std::vector<mc::fs::path> objects;
+        std::string text;
+        if (!mc::compile(opts, driver, files, deps, objects, text, err, nullptr, buffers.data()))
+            throw std::runtime_error("unexpected in-memory compilation failure");
+    }
+    if (!input->batch) return result.err.empty() ? 0 : 1;
+    for (auto &child : result.children) child.status = child.err.empty() ? 0 : 1;
+    auto counts = driver.compiler.counts;
+    result.counts = {counts.compilations, counts.retries, counts.dispatches, counts.splits, counts.submissions};
     return 0;
 }
 
-cmetal_result *request(cmetal_session *session, const Input *input, size_t argc, const char *const *argv) noexcept {
+cmetal_result *request(cmetal_session *session, const MemoryRequest *input, size_t argc,
+                       const char *const *argv) noexcept {
     @autoreleasepool {
         try {
             if (!session) return failureResult("missing compiler session");
@@ -87,7 +114,7 @@ cmetal_result *request(cmetal_session *session, const Input *input, size_t argc,
             mc::CapturedStream out, err;
             driver.compiler.beginRequest({}, nullptr);
             try {
-                result->status = perform(driver, input, argc, argv, out.file(), err.file(), result->object);
+                result->status = perform(driver, input, argc, argv, out.file(), err.file(), *result);
             } catch (const std::exception &e) {
                 driver.compiler.endEncoding();
                 std::fprintf(err.file(), "cmetal: error: %s\n", e.what());
@@ -95,11 +122,15 @@ cmetal_result *request(cmetal_session *session, const Input *input, size_t argc,
                 driver.compiler.endEncoding();
                 std::fputs("cmetal: error: unexpected compiler exception\n", err.file());
             }
-            if (result->status) result->object.clear();
+            if (result->status) {
+                result->children.clear();
+                result->object.clear();
+                result->out.clear();
+            }
             result->pipelines = driver.compiler.pipelineCount();
             result->allocations = driver.compiler.bufferAllocations();
-            result->out.assign(out.closeBytes());
-            result->err.assign(err.closeBytes());
+            if (auto output = out.closeBytes(); !output.empty()) result->out.assign(output);
+            if (auto log = err.closeBytes(); !log.empty()) result->err.insert(0, log);
             return result.release();
         } catch (const std::exception &e) {
             return failureResult(e.what());
@@ -141,8 +172,27 @@ void cmetal_session_destroy(cmetal_session *session) {
 
 cmetal_result *cmetal_compile(cmetal_session *session, const char *filename, const void *source,
                               size_t length, size_t argc, const char *const *argv) {
-    Input input{filename, source, length};
+    cmetal_source buffer{filename, source, length};
+    MemoryRequest input{&buffer, 1, false};
     return request(session, &input, argc, argv);
+}
+
+cmetal_result *cmetal_compile_batch(cmetal_session *session, size_t count, const cmetal_source *sources,
+                                    size_t argc, const char *const *argv) {
+    MemoryRequest input{sources, count, true};
+    return request(session, &input, argc, argv);
+}
+
+size_t cmetal_result_count(const cmetal_result *result) {
+    return result ? result->children.size() : 0;
+}
+
+const cmetal_result *cmetal_result_at(const cmetal_result *result, size_t index) {
+    return index < cmetal_result_count(result) ? &result->children[index] : nullptr;
+}
+
+cmetal_batch_stats cmetal_result_batch_stats(const cmetal_result *result) {
+    return result ? result->counts : cmetal_batch_stats{};
 }
 
 cmetal_result *cmetal_run(cmetal_session *session, size_t argc, const char *const *argv) {

@@ -669,6 +669,7 @@ class Compiler {
     CodeOptions code;
     size_t allocations = 0;
     uint cpuLimit = 8;
+    const bool checkPrefixes;
 
     id<MTLComputePipelineState> pipeline(NSString *name) {
         if (!pipelines[name]) {
@@ -703,6 +704,7 @@ class Compiler {
         } else {
             [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
         }
+        ++counts.dispatches;
         [encoder setComputePipelineState:p];
         NSUInteger index = 0;
         ([encoder setBuffer:args.metal offset:0 atIndex:index++], ...);
@@ -782,6 +784,7 @@ class Compiler {
         if (!device) return 0;
         id<MTLCommandBuffer> pending = commands;
         endEncoding();
+        ++counts.submissions;
         [pending commit];
         [pending waitUntilCompleted];
         if (pending.status != MTLCommandBufferStatusCompleted)
@@ -790,7 +793,12 @@ class Compiler {
     }
 
 public:
-    explicit Compiler(bool cpu, const char *archivePath = nullptr, const char *jobLimit = nullptr) {
+    struct Counts {
+        uint64_t compilations = 0, retries = 0, dispatches = 0, splits = 0, submissions = 0;
+    } counts;
+
+    explicit Compiler(bool cpu, const char *archivePath = nullptr, const char *jobLimit = nullptr,
+                      bool checkPrefixes = false) : checkPrefixes(checkPrefixes) {
         if (cpu) {
             if (jobLimit && *jobLimit) {
                 uint n = 0;
@@ -841,6 +849,7 @@ public:
         timing = includeTimings;
         code = settings;
         archiveData.reset();
+        counts = {};
         allocations = 0;
     }
     size_t bufferAllocations() const { return allocations; }
@@ -868,12 +877,19 @@ public:
         }
     }
 
-    void verifyPrefixes(const CompilerInput *sources, uint count) const {
+    void verifyPrefixes(const CompilerInput *sources, const Buffer<uchar> &text, uint count) const {
         for (uint i = 0; i < count; ++i) {
             auto &file = arena.files.data[i];
             if (!file.blockCount) continue;
-            auto *bytes = reinterpret_cast<const uchar *>(sources[i].text.data());
+            // The lexer reads one byte of lookahead. An SDK buffer can end
+            // exactly at a page boundary. Check our staged copy and sentinel
+            // against the caller's bytes before scanning that copy.
             uint state = Plain, tokens = 0, size = file.unit.size;
+            if (size != sources[i].size() || size_t(file.textBase) + size >= text.capacity)
+                throw VerificationFailure("invalid lexical source range");
+            const uchar *bytes = text.data + file.textBase;
+            if (bytes[size] || std::memcmp(bytes, sources[i].text.data(), size))
+                throw VerificationFailure("Metal/CPU lexical source mismatch");
             int depth = 0;
             for (uint start = 0; start < size; start += ChunkSize) {
                 auto &c = arena.chunks.data[file.base.chunk + start / ChunkSize];
@@ -1055,6 +1071,7 @@ public:
                 }
                 auto next = p.schedule(n, caps, history);
                 if (outputs || enlarged || next.grow) {
+                    ++counts.retries;
                     // Keep --verify's single-root CPU oracle independent
                     // of both the replacement cache and output continuation.
                     restart = !useCaches || !p.grow(device, n, caps, streams);
@@ -1489,6 +1506,7 @@ public:
         PhaseTimer timer(timing);
         Arena &a = arena;
         if (!count || count > MaxBatchFiles) throw std::runtime_error("invalid batch size");
+        ++counts.compilations;
         // Use one binding for the entire batch. Plain files fit in the
         // reserved tail of the shared buffer. A batch spanning multiple
         // preprocessing groups can fall back to the compact source buffer.
@@ -1566,9 +1584,11 @@ public:
             // Retry before exposing diagnostics or views of the output.
             // The token and declaration passes modify their inputs in
             // place. Regenerate them from the unchanged source bytes.
+            ++counts.retries;
             if (++retries > 1) throw std::runtime_error("inconsistent symbol capacity");
         }
         allocations += a.allocations;
+        if (checkPrefixes) verifyPrefixes(sources, sourceBuffer, count);
 
         std::vector<Product> results(count);
         uint tokens = 0, definitions = 0, calls = 0, objectBytes = 0, codeBytes = 0;

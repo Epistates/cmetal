@@ -19,7 +19,7 @@ Start with `make test`. On a Mac with a visible GPU, follow with `make test-meta
 | `make test` | Builds the Metal library, runs the shared passes on the CPU, links and executes native code, and compares results with Clang |
 | `make test-metal` | Runs the same suite with Metal and CPU object and diagnostic comparisons |
 | `make test-archive` | Standalone CLI, tool selection, corrupt cache recovery, pipeline validation and cancellation using simulated tools. Included in `make test` |
-| `make test-sdk` | [C and Swift clients](sdk.md) on CPU, ABI, virtual sources, object parity with the CLI, Clang linkage, concurrency and diagnostics |
+| `make test-sdk` | [C and Swift clients](sdk.md) on CPU, ABI, virtual sources, independent batches, object parity with the CLI, Clang linkage, concurrency and diagnostics |
 | `make test-sdk-metal` | Same clients with Metal and CPU comparison. Xcode's `testSDK` also runs the Swift work-count client |
 | `make sdk-stats` | File and in-memory requests with byte comparisons and no elapsed times. Use `CMETAL_MODE=--verify` on a GPU |
 | `make profile-sdk` | [Profile](sdk.md#metal-verification-and-profiling) a new and a resident SDK session on a quiet machine |

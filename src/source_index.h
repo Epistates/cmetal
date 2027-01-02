@@ -36,7 +36,7 @@ struct DebugInputs {
         units.push_back(unit);
     }
 
-    void plain(const fs::path &path, const std::string &text) {
+    void plain(const fs::path &path, std::string_view text) {
         SourceIndex unit = {};
         unit.documents = uint(documents.size());
         unit.count = 1;

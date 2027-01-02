@@ -2,7 +2,7 @@
 
 [CMetal](../README.md) · [All guides](../README.md#documentation)
 
-Use the SDK to keep one compiler alive inside a macOS app, build tool or editor. The session owns the Metal device, queue, pipelines and reusable compiler buffers. A request takes either a source buffer or a list of file-based compiler arguments. Each result owns its output. The CLI, C API and Swift module use the [same compilation and linking code](../src/commands.h).
+Use the SDK to keep one compiler alive inside a macOS app, build tool or editor. The session owns the Metal device, queue, pipelines and reusable compiler buffers. A request takes one source buffer, [independent inputs](#independent-inputs) or a list of file-based compiler arguments. Each result owns its output. The CLI, C API and Swift module use the [same compilation and linking code](../src/commands.h).
 
 ## Build the SDK
 
@@ -64,9 +64,45 @@ do {
 
 Pass [`--facts`](guide.md#inspect-function-output) to get the per-source JSON report in `standardOutput` or `cmetal_result_stdout`. In-memory compilation still returns the Mach-O object separately. A CPU session reads [`CMETAL_CPU_JOBS`](guide.md#compile-several-files-together) when the session is created.
 
-For [whole program optimization](guide.md#inline-across-source-files), pass `-O3` and all C input paths together to Swift `run` or C `cmetal_run`. Read `cross_file_inlines` in each report to see how many substitutions came from other files. Single-buffer object compilation applies only the local optimizations.
+For [whole program optimization](guide.md#inline-across-source-files), pass `-O3` and all C input paths together to Swift `run` or C `cmetal_run`. Read `cross_file_inlines` in each report to see how many substitutions came from other files. Each in-memory object uses only local optimizations.
 
 A failed request throws `CompilerError.failed` with a complete `Compilation`. Inspect `standardOutput` and `standardError` as bytes to preserve non-UTF-8 data. The `diagnostics` convenience property decodes stderr as UTF-8. Swift checks for embedded NULs in C strings and reports invalid arguments before passing them to C. The result data belongs to Swift and stays valid after the next request or session destruction.
+
+## Independent inputs
+
+Use `compileBatch` when each buffer should produce its own Mach-O object. Each translation unit sees its own macros and private root file. Filenames and exported symbols can repeat. A declaration in one input cannot supply a missing definition, header or macro to another. For a linked program use [file requests](#sessions-and-files).
+
+```swift
+import CMetal
+
+let compiler = try Compiler(mode: .cpu)
+let sources = ["x + 1", "missing", "x * 2"].map { expression in
+    Compiler.Source(filename: "candidate.c",
+                    contents: "unsigned predict(unsigned x) { return \(expression); }")
+}
+let batch = try compiler.compileBatch(sources, arguments: ["-O2", "--facts"])
+for (slot, item) in batch.results.enumerated() {
+    if item.status == 0 {
+        print(slot, item.object.count, String(decoding: item.standardOutput, as: UTF8.self))
+    } else {
+        print(slot, item.diagnostics)
+    }
+}
+```
+
+The first and last results contain objects. The middle result contains the diagnostic for `missing`. The array stays in input order. Each source accepts `String` or `Data`. An empty batch succeeds with no items. Invalid flags, verification mismatches and session failures throw. Swift rejects embedded NULs in filenames and compiler arguments before calling C.
+
+The same compilation flags apply to every input. The default group holds up to 64 sources. Choose a limit from 1 to 256 with `--batch-size`. Groups also stop at 1 MiB of source. A larger input runs alone and the 16 MiB source limit still applies. Source buffers and object bytes stay in memory. Ordinary header and resource lookup still uses the filesystem. A self-include can see its own buffer. Another input looking up that filename sees the ordinary search path. The driver can split a group when lookup depends on a private root or the shared source store reaches a limit.
+
+Pass `--facts` for one JSON line in each successful result. Shared `--stats` or `--profile` output goes to `batch.standardError`. Read `pipelineCount` and `bufferAllocations` on the batch. The individual results report zero for those shared counts.
+
+| Batch field | What it counts |
+| --- | --- |
+| `compilations` | Groups sent to code generation, including `--repeat` repetitions. Inputs that fail in preprocessing skip code generation. |
+| `retries` | Extra preprocessing rounds for buffer growth and repeated code generation passes for symbol capacity |
+| `splits` | Groups divided to isolate source lookup or input failures |
+| `dispatches` | Metal compute grids encoded by this request |
+| `submissions` | Metal command buffers committed by this request |
 
 ## C
 
@@ -87,9 +123,43 @@ Use [cmetal.h](../include/cmetal.h) as the ABI reference.
 
 1. Compare `cmetal_abi_version()` with `CMETAL_ABI_VERSION`. The compiler's release string from `cmetal_version()` is independent of ABI compatibility.
 2. Call `cmetal_session_create` once per compiler. If it returns `NULL`, inspect and destroy the optional error result.
-3. Use `cmetal_compile` with source bytes and compilation flags, such as `-O2`, `-DNAME=1` and `-Iheaders`. Use `cmetal_run` for preprocessing to stdout, multiple inputs, dependency files, archives, file outputs and linking. Pass the argument count without a program name. A zero count accepts a null argument vector.
-4. Check `cmetal_result_status`. Zero means success. A null result indicates allocation failure. Only a successful `cmetal_compile` returns object bytes. The output and diagnostic views are length-delimited. Copy them before destroying the result if they need to live longer.
+3. Use `cmetal_compile` with source bytes and compilation flags, such as `-O2`, `-DNAME=1` and `-Iheaders`. Use `cmetal_compile_batch` for independent inputs and `cmetal_run` for preprocessing to stdout, dependency files, archives, file outputs and linking. Pass the argument count without a program name. A zero count accepts a null argument vector.
+4. Check `cmetal_result_status`. Zero means success. A null result indicates allocation failure. A successful in-memory compilation or batch child returns object bytes. The output and diagnostic views are length-delimited. Copy them before destroying the result if they need to live longer.
 5. Destroy every owned result, including errors, with `cmetal_result_destroy`. Call `cmetal_session_destroy` after the last request has finished.
+
+### Independent buffers in C
+
+```c
+#include <cmetal.h>
+#include <stdio.h>
+
+void compare(cmetal_session *session) {
+    const char a[] = "int f(void) { return 1; }";
+    const char b[] = "int f(void) { return missing; }";
+    const cmetal_source sources[] = {
+        {"case.c", a, sizeof(a) - 1},
+        {"case.c", b, sizeof(b) - 1}
+    };
+    cmetal_result *batch = cmetal_compile_batch(session, 2, sources, 0, NULL);
+    if (!batch) return;
+    if (cmetal_result_status(batch)) {
+        cmetal_bytes error = cmetal_result_stderr(batch);
+        if (error.size) fwrite(error.data, 1, error.size, stderr);
+    }
+    for (size_t i = 0; i < cmetal_result_count(batch); ++i) {
+        const cmetal_result *item = cmetal_result_at(batch, i);
+        if (cmetal_result_status(item)) {
+            cmetal_bytes error = cmetal_result_stderr(item);
+            if (error.size) fwrite(error.data, 1, error.size, stderr);
+        } else {
+            printf("input %zu produced %zu bytes\n", i, cmetal_result_object(item).size);
+        }
+    }
+    cmetal_result_destroy(batch);
+}
+```
+
+Borrow input storage until `cmetal_compile_batch` returns. A successful parent contains one result per input, even if all sources failed. A failed parent has zero children. Check the parent and the individual statuses separately. Only the parent owns the children. Pointers returned by `cmetal_result_at` remain valid across later calls and session destruction, until the parent is destroyed. An out-of-range index returns `NULL`. Use `cmetal_result_batch_stats` for the counts [above](#independent-inputs).
 
 ## Sessions and files
 

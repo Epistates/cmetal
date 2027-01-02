@@ -8,7 +8,7 @@ struct Session {
     Compiler compiler, reference;
     Session(bool useCPU, bool compare, const char *archivePath = nullptr)
         : cpu(useCPU), verify(compare),
-          compiler(useCPU, archivePath, useCPU ? std::getenv("CMETAL_CPU_JOBS") : nullptr),
+          compiler(useCPU, archivePath, useCPU ? std::getenv("CMETAL_CPU_JOBS") : nullptr, compare),
           reference(true) {}
 };
 

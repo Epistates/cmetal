@@ -2,6 +2,7 @@
 #include "lexer.h"
 #include <cstdio>
 #include <string>
+#include <string_view>
 
 namespace mc {
 inline const char *message(uint error) {
@@ -166,10 +167,10 @@ inline const char *message(uint error) {
     }
 }
 
-inline void diagnose(FILE *err, const std::string &path, const std::string &src, Diagnostic d) {
+inline void diagnose(FILE *err, const std::string &path, std::string_view src, Diagnostic d) {
     size_t line = 1, start = 0;
     for (size_t j = 0; j < d.pos && j < src.size(); ++j) {
-        if (src[j] == '\n' || (src[j] == '\r' && src[j + 1] != '\n')) {
+        if (src[j] == '\n' || (src[j] == '\r' && (j + 1 == src.size() || src[j + 1] != '\n'))) {
             start = j + 1;
             ++line;
         }
