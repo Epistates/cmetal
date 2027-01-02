@@ -365,6 +365,12 @@ MC_NOINLINE inline uint builtinKeyword(DEV const uchar *s, uint length) {
     KEY("choose_expr", ChooseExpr);
     KEY("constant_p", ConstantP);
     KEY("expect", Expect);
+    KEY("signbit", RealSign);
+    KEY("isnan", RealNaN);
+    KEY("isinf", RealInfinite);
+    KEY("isfinite", RealFinite);
+    KEY("isnormal", RealNormal);
+    KEY("isunordered", Unordered);
     KEY("types_compatible_p", TypesCompatible);
     KEY("offsetof", OffsetOf);
     KEY("complex", MakeComplex);
@@ -467,7 +473,6 @@ MC_NOINLINE inline uint reservedKeyword(DEV const uchar *s, uint length) {
     KEY("cmetal_va_start", VaStart);
     KEY("cmetal_va_arg", VaArg);
     KEY("cmetal_fpclassify", ClassifyReal);
-    KEY("cmetal_signbit", RealSign);
     KEY("cmetal_neon", NeonBuiltin);
     KEY("func__", FuncName);
     KEY("FUNCTION__", FuncName);

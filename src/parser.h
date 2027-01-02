@@ -23,6 +23,7 @@ enum Opcode : uint {
     VectorOp, VectorKeep, VectorStore, VectorSave, VectorSaveKeep, VectorForward,
     VectorMemory, LabelAddress, LabelTarget, IndirectJump, ThreadAddress, EnterExpr, ExitExpr, TempOffset
 };
+static_assert(uint(NoreturnSpec) < uint(Literal), "tokens must not overlap IR opcodes");
 struct Op {
     // Until lowering, pc stores a call or argument offset, a string's
     // byte count, a pointer stride or the high word of a literal or case value.
@@ -1258,6 +1259,20 @@ struct Parser {
                 convert(open.base + 1, LongType);
                 scratch->values[open.base] = Expr{LongType, None, 0};
                 depth = open.base + 1;
+            } else if (k == Unordered) {
+                if (depth != open.base + 2) { fail(Arity); return; }
+                uint a = typeAt(open.base), b = typeAt(open.base + 1);
+                if (!unorderedPair(a, b)) { fail(BadType); return; }
+                // Each argument is already evaluated. Test its original
+                // representation without quieting a signaling NaN.
+                if (floating(a)) emit(RealNaN, baseType(a), open.base);
+                else emit(Literal, 0, open.base);
+                if (floating(b)) {
+                    emit(RealNaN, baseType(b), open.base + 1);
+                    emit('|', IntType, open.base);
+                }
+                scratch->values[open.base] = Expr{IntType, None, 0};
+                depth = open.base + 1;
             } else if (k == MakeComplex) {
                 if (depth != open.base + 2) { fail(Arity); return; }
                 uint type = signatureType(typeAt(open.base));
@@ -1632,7 +1647,7 @@ struct Parser {
                     if (!require('(')) return;
                     defer(CallOpen, id - 1);
                     continue;
-                } else if (atomicBuiltin(k) || gnuAtomic(k) || overflowBuiltin(k) || k == MakeComplex || k == Expect) {
+                } else if (atomicBuiltin(k) || gnuAtomic(k) || overflowBuiltin(k) || pairedBuiltin(k) || k == Expect) {
                     ++i;
                     if (!require('(')) return;
                     defer(CallOpen, BuiltinCall | k);

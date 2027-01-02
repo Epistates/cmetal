@@ -177,6 +177,59 @@ int main(void) {
     print("ok   float.h, math.h, classification, single evaluation and native libSystem calls")
 
 
+def real_predicates():
+    unit = source("predicates.c", r"""
+#include <math.h>
+_Static_assert(__builtin_signbit(-0.) && !__builtin_isnormal(0x1p-149F), "signed zero and subnormal");
+_Static_assert(__builtin_isfinite(3.5) && !__builtin_isinf(-2.), "finite");
+_Static_assert(!__builtin_isunordered(2, -3.25f), "ordered");
+#ifdef __CMETAL__
+_Static_assert(isunordered(NAN, HUGE_VAL) && isinf(-INFINITY) && isnan(NAN), "nonfinite");
+static int folded = isunordered(0, NAN) + isunordered(HUGE_VAL, 1) + isunordered(NAN, NAN);
+#endif
+static int first, second;
+static float left(void) { ++first; return NAN; }
+static int right(void) { ++second; return 4; }
+int main(void) {
+    union { unsigned u; float f; } a;
+    union { unsigned long u; double f; } b;
+    // Include both signs and signaling payloads. Compare with the
+    // integer encoding so the oracle never quiets a signaling NaN.
+    unsigned words[] = {0,1,0x7fffff,0x800000,0x7f7fffff,0x7f800000,0x7f800001,0x7fc00000};
+    unsigned long wide[] = {0,1,0xfffffffffffffUL,0x10000000000000UL,0x7fefffffffffffffUL,
+                            0x7ff0000000000000UL,0x7ff0000000000001UL,0x7ff8000000000000UL};
+    for (int i = 0; i < 16; ++i) {
+        unsigned m = words[i & 7];
+        a.u = m | (unsigned)(i >> 3) << 31;
+        int k = i & 7;
+        if (!!__builtin_signbit(a.f) != i / 8 || !!__builtin_isnan(a.f) != (k > 5) ||
+            !!__builtin_isinf(a.f) != (k == 5) || !!__builtin_isfinite(a.f) != (k < 5) ||
+            !!__builtin_isnormal(a.f) != (k == 3 || k == 4)) return 1;
+        for (int j = 0; j < 16; ++j) {
+            b.u = wide[j & 7] | (unsigned long)(j >> 3) << 63;
+            unsigned long v = b.u & 0x7fffffffffffffffUL;
+            int nan = v > 0x7ff0000000000000UL;
+            int inf = v == 0x7ff0000000000000UL;
+            if (!!__builtin_isunordered(a.f,b.f) != (k > 5 || nan) ||
+                !!isunordered(b.f,2) != nan || !!isunordered(0,a.f) != (k > 5)) return 2;
+            if (!!signbit(b.f) != (int)(b.u >> 63) || !!isnan(b.f) != nan ||
+                !!isinf(b.f) != inf || !!isfinite(b.f) != !(nan || inf) ||
+                !!isnormal(b.f) != (!nan && !inf && v >= 0x10000000000000UL)) return 3;
+        }
+    }
+    if (!isunordered(left(), right()) || first != 1 || second != 1) return 4;
+#ifdef __CMETAL__
+    if (folded != 2) return 5;
+#endif
+    return 0;
+}
+""")
+    for tool in (CLANG, *([*CC, f"-O{level}"] for level in range(4))):
+        run(*tool, unit, "-o", "predicates")
+        run("./predicates")
+    print("ok   floating predicates, signaling NaNs, mixed unordered operands and constant evaluation")
+
+
 def complex_abi():
     file = ROOT / "tests" / "complex.c"
     for compiler, tool in (("clang", CLANG), ("plain", CC + ["-O0"]), ("optimized", CC + ["-O1"])):
@@ -438,6 +491,7 @@ H variadic(int n, ...) {
 unsigned classify(H a) {
 #ifdef __CMETAL__
     int kind = isnan(a) ? 1 : isinf(a) ? 2 : !a ? 3 : isnormal(a) ? 4 : 5;
+    if (!!isfinite(a) != (kind > 2) || !!isunordered(a, 0.0) != (kind == 1)) return 0;
     return kind + (signbit(a) ? 8 : 0);
 #else
     Bits b = { a };

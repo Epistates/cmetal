@@ -156,7 +156,8 @@ enum Kind : uint {
     Signed, Unsigned, Short, Long, Bool, ScalarCast, VoidCast, Switch, Case, Default, Enum, EnumName, EnumUse,
     Ellipsis, VaStart, VaArg, FuncName, BSwap16, BSwap32, BSwap64, Goto,
     Float16, Float, Double, ComplexSpec, RealPart, ImagPart, MakeComplex, ComplexComma,
-    InvalidReal, CompoundOpen, ClassifyReal, RealSign, Auto, Register, Inline, OffsetOf, AlignOf,
+    InvalidReal, CompoundOpen, ClassifyReal, RealSign, RealNaN, RealInfinite, RealFinite, RealNormal,
+    Unordered, UnorderedComma, Auto, Register, Inline, OffsetOf, AlignOf,
     StaticAssert, AtomicSpec, AtomicLoad, AtomicStore, AtomicExchange, AtomicAdd, AtomicSub, AtomicAnd, AtomicOr,
     AtomicXor, AtomicNand, AtomicCAS, AtomicFence, AtomicTestSet, AtomicClear, AtomicLockFree,
     // Keep the GNU load through CAS range parallel to the IR operations.
@@ -285,10 +286,21 @@ inline uint queryType(uint k) {
     uint base = queryKind(k);
     return IntType + 2 * (k - base) + uint(base != Ffs && base != Clrsb);
 }
-inline bool unaryBuiltin(uint k) {
-    return byteSwap(k) || bitQuery(k) || k == ClassifyReal || k == RealSign || k == ConstantP;
+inline bool realPredicate(uint k) { return k >= ClassifyReal && k <= RealNormal; }
+inline bool realOperand(uint t) {
+    return (!pointer(t) && baseType(t) >= BoolType && baseType(t) <= ULongLongType) ||
+           (floating(t) && !complexType(t));
 }
-inline bool groupedBuiltin(uint k) { return unaryBuiltin(k) || k == MakeComplex || k == ComplexComma || k == NeonBuiltin; }
+inline bool unorderedPair(uint a, uint b) {
+    return (floating(a) || floating(b)) && realOperand(a) && realOperand(b);
+}
+inline bool unaryBuiltin(uint k) {
+    return byteSwap(k) || bitQuery(k) || realPredicate(k) || k == ConstantP;
+}
+inline bool pairedBuiltin(uint k) { return k == MakeComplex || k == Unordered; }
+inline bool groupedBuiltin(uint k) {
+    return unaryBuiltin(k) || pairedBuiltin(k) || k == ComplexComma || k == UnorderedComma || k == NeonBuiltin;
+}
 inline uint byteSwapType(uint k) { return k == BSwap16 ? UShortType : k == BSwap32 ? UIntType : ULongLongType; }
 inline uint arithmeticType(uint a, uint b) {
     a = promotedType(a);

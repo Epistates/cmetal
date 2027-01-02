@@ -132,6 +132,7 @@ def language_tests():
     floating.real_literals()
     floating.real_arithmetic()
     floating.real_headers()
+    floating.real_predicates()
     floating.real_abi()
     floating.complex_abi()
     floating.complex_matrix()

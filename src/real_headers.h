@@ -68,11 +68,12 @@ typedef double double_t;
 #define FP_ILOGB0 (-2147483647 - 1)
 #define FP_ILOGBNAN FP_ILOGB0
 #define fpclassify(x) __cmetal_fpclassify(x)
-#define isnan(x) (fpclassify(x) == FP_NAN)
-#define isinf(x) (fpclassify(x) == FP_INFINITE)
-#define isfinite(x) (fpclassify(x) > FP_INFINITE)
-#define isnormal(x) (fpclassify(x) == FP_NORMAL)
-#define signbit(x) __cmetal_signbit(x)
+#define isnan(x) __builtin_isnan(x)
+#define isinf(x) __builtin_isinf(x)
+#define isfinite(x) __builtin_isfinite(x)
+#define isnormal(x) __builtin_isnormal(x)
+#define signbit(x) __builtin_signbit(x)
+#define isunordered(x,y) __builtin_isunordered((x),(y))
 )c"
 // Generate all three C prototypes. These are ordinary external calls to
 // libSystem and require no host-side symbol resolution during compilation.

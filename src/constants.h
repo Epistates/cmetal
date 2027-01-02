@@ -337,6 +337,13 @@ struct ConstantExpression {
             } else chosen = numericConstant(chosen, type);
             chosen.invalid |= test.invalid;
             stack->values[count - 1] = chosen;
+        } else if (op == UnorderedComma) {
+            if (!count) return false;
+            ConstValue a = stack->values[count - 1];
+            if (!unorderedPair(a.type, b.type)) return false;
+            bool x = floating(a.type) && (a.bits() & ~signBit(a.type)) > infinityBits(a.type);
+            bool y = floating(b.type) && (b.bits() & ~signBit(b.type)) > infinityBits(b.type);
+            stack->values[count - 1] = constantValue(uint(x || y), IntType, a.invalid | b.invalid);
         } else if (op == ComplexComma) {
             if (!count || !floating(b.type) || complexType(b.type) || halfPrecision(b.type)) return false;
             ConstValue a = stack->values[count - 1];
@@ -346,12 +353,14 @@ struct ConstantExpression {
             if (pointerOrNull(b.type)) return false;
             stack->values[count++] = constantValue(op == RealPart ? b.bits() : b.imaginary(),
                                                     componentType(b.type), b.invalid);
-        } else if (op == ClassifyReal || op == RealSign) {
+        } else if (realPredicate(op)) {
             if (!floating(b.type) || complexType(b.type)) return false;
             U64 sign = signBit(b.type), magnitude = b.bits() & ~sign;
             uint category = magnitude > infinityBits(b.type) ? 1 : magnitude == infinityBits(b.type) ? 2 :
                             !magnitude ? 3 : (magnitude >> fractionBits(b.type)) ? 4 : 5;
-            uint value = op == RealSign ? uint((b.bits() & sign) != 0) : category;
+            uint value = op == RealSign ? uint((b.bits() & sign) != 0) :
+                         op == RealNaN ? uint(category == 1) : op == RealInfinite ? uint(category == 2) :
+                         op == RealFinite ? uint(category > 2) : op == RealNormal ? uint(category == 4) : category;
             stack->values[count++] = constantValue(value, IntType, b.invalid);
         } else if (bitQuery(op)) {
             if (pointerOrNull(b.type) || record(b.type)) return false;
@@ -518,12 +527,16 @@ struct ConstantExpression {
 
     bool add(uint k, U64 value, uint type = IntType) {
         if (k == Number) {
-            // Integer constant expressions can use a floating literal
-            // as the immediate operand of an integer cast or under sizeof.
+            // Also fold real predicates in integer contexts such as
+            // static assertions. Keep the ordinary cast rule elsewhere.
             if (floating(type) && !addresses && !unevaluated()) {
                 uint j = pending;
                 while (j && stack->ops[j - 1] == '(') --j;
-                if (!j || !(stack->ops[j - 1] & CastFlag) || floating(stack->ops[j - 1])) return false;
+                if (!j || !(stack->ops[j - 1] & CastFlag) || floating(stack->ops[j - 1])) {
+                    while (j && !realPredicate(stack->ops[j - 1]) &&
+                           stack->ops[j - 1] != Unordered && stack->ops[j - 1] != UnorderedComma) --j;
+                    if (!j) return false;
+                }
             }
             return push(complexType(type) ? pairValue(0, value, type, 0) : constantValue(value, type));
         }
@@ -533,7 +546,7 @@ struct ConstantExpression {
             if (k == '*' && unevaluated()) k = Dereference;
             if ((k & CastFlag) && pointer(k) && !addresses && !unevaluated()) return false;
             if (k != '(' && k != Generic && k != ChooseExpr && k != Subscript && k != SizeOf && k != Dereference && k != Neg && k != Positive &&
-                k != '!' && k != '~' && k != RealPart && k != ImagPart && k != MakeComplex &&
+                k != '!' && k != '~' && k != RealPart && k != ImagPart && !pairedBuiltin(k) &&
                 !unaryBuiltin(k) && !(k & CastFlag)) return false;
         } else {
             uint prec = precedence(k);
@@ -544,9 +557,9 @@ struct ConstantExpression {
             }
             if (k == ConstantEnd) return !pending && count == 1 && !stack->values[0].invalid;
             if (k == ',' && selecting()) return true;
-            if (pending && stack->ops[pending - 1] == MakeComplex) {
+            if (pending && pairedBuiltin(stack->ops[pending - 1])) {
                 if (k != ',') return false;
-                stack->ops[pending - 1] = ComplexComma;
+                stack->ops[pending - 1] = stack->ops[pending - 1] == MakeComplex ? ComplexComma : UnorderedComma;
                 need = true;
                 return true;
             }

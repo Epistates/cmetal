@@ -1869,7 +1869,7 @@ struct Arm64 {
             case ReadBits: case ReadBitsKeep: case WriteBits: case WriteBitsKeep: case UpdateBits:
                 bitAccess(op);
                 return;
-            case ClassifyReal: case RealSign: {
+            case ClassifyReal: case RealSign: case RealNaN: case RealInfinite: case RealFinite: case RealNormal: {
                 uint r = read(op.slot, 15);
                 bool wide = wideType(op.arg), small = halfPrecision(op.arg);
                 if (op.kind == RealSign) {
@@ -1880,7 +1880,22 @@ struct Arm64 {
                 // numbers match the FP_* macros in the math header.
                 // Left-justify the magnitude, then extract the exponent.
                 word32((wide ? 0xd37ff810u : small ? 0x530f3810u : 0x531f7810u) | (r << 5));
+                uint infinity = wide ? 0xd2fffc11u : small ? 0x52bf0011u : 0x52bfe011u;
+                uint compare = wide ? 0xeb11021fu : 0x6b11021fu;
+                if (op.kind == RealNaN || op.kind == RealInfinite || op.kind == RealFinite) {
+                    word32(infinity);
+                    word32(compare);
+                    setCondition(op.kind == RealNaN ? 8 : op.kind == RealInfinite ? 0 : 3, d); // hi, eq, lo
+                    break;
+                }
                 word32(wide ? 0xd375fe11u : small ? 0x531b7e11u : 0x53187e11u);
+                if (op.kind == RealNormal) {
+                    // Normal iff 0 < exponent < max, one unsigned range check.
+                    word32(0x51000631u); // sub w17, w17, #1
+                    word32(0x7100023fu | ((wide ? 2046u : small ? 30u : 254u) << 10));
+                    setCondition(3, d);
+                    break;
+                }
                 word32(0x7100023fu); // cmp w17, #0
                 setCondition(0, d); // eq
                 word32(0x11001000u | (d << 5) | d); // normal 4, subnormal 5
@@ -1888,8 +1903,8 @@ struct Arm64 {
                 word32(wide ? 0xf100021fu : 0x7100021fu);
                 uint select = 0x1a800220u | (d << 16) | d; // csel wD, w17, wD, eq
                 word32(select);
-                word32(wide ? 0xd2fffc11u : small ? 0x52bf0011u : 0x52bfe011u);
-                word32(wide ? 0xeb11021fu : 0x6b11021fu);
+                word32(infinity);
+                word32(compare);
                 word32(0x52800051u); // mov w17, #2
                 word32(select);
                 word32(0x52800031u); // mov w17, #1
