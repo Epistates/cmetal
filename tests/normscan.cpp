@@ -54,6 +54,23 @@ static void check(const std::string &input, uint width, uint version = 199901) {
 // alignment and the token where expansion must suspend for more space.
 static void indexedLines() {
     std::string s = "  #define VALUE 42\r\n#define ADD(n) (n+VALUE)\n";
+    // Every possible short copy and both sides of the queue threshold.
+    for (uint n = 1; n <= MinCopy + 1; ++n) s += std::string(n, ';') + "\r\n";
+    // Exercise rescan, argument prescan, recursive aliases and origins.
+    s += R"(#define A B
+#define B C
+#define C 7
+#define F ADD
+#define I(x) x
+#define TWICE(x) I(x) I(x)
+#define X Y
+#define Y X
+#define NEXT __COUNTER__
+#define LINE __LINE__
+#define HASH #
+TWICE(F(A)) I(NEXT) NEXT LINE
+X Y HASH
+)";
     for (uint n : {1, 7, 8, 9, 511, 512, 513, 1022, 1023, 1024, 1025}) {
         s += std::string(n, ';') + "\r\n" + std::string(n, '\t') + "\n";
         s += "   id\t/**/ ' ' \"  \\\" \"   u8'x'  1'0 1\\\r\n3    +  __COUNTER__\n";
@@ -89,15 +106,19 @@ static void indexedLines() {
         Job job = {};
         job.preamble = None;
         job.version = C23;
+        job.useCaches = indexed;
         job.streamCapacity = InitialTokens;
         job.base = base;
         job.capacity = capacity;
+        uint expansions = 0, cached = 0;
         std::vector<uchar> out(base + limit + 2, 0xAA);
         std::vector<uint> origins(out.size(), None), copies(out.size() / MinCopy);
         for (;;) {
             preprocessSources(&file, text.data(), locations.data(), &active, state.get(), &job,
                               out.data(), origins.data(), nullptr, raw.data(), stream.data(),
                               words.data(), copies.data(), 0);
+            expansions += job.work.expansions;
+            cached += job.work.cached;
             if (job.queued > job.capacity / MinCopy || (!indexed && job.queued)) std::abort();
             for (uint i = LineWorkers; i; --i)
                 copySourceLines(&job, &active, copies.data(), words.data(), text.data(), locations.data(),
@@ -107,7 +128,8 @@ static void indexedLines() {
             job.capacity = limit;
             if (exhaust) state->steps = MaxSteps - 5;
         }
-        return std::make_tuple(std::move(out), std::move(origins), job.written,
+        if (!exhaust && (!expansions || cached != (indexed ? expansions : 0))) std::abort();
+        return std::make_tuple(std::move(out), std::move(origins), job.written, expansions,
                                state->steps, state->counter, job.diag.pos);
     };
     // Resume with a few steps left. A skipped prefix must still report
@@ -115,7 +137,8 @@ static void indexedLines() {
     if (run(true, 3, 1, true) != run(false, 3, 1, true)) std::abort();
     for (uint base = 0; base < MinCopy; ++base) {
         auto expected = run(false, base, limit);
-        for (uint capacity : {1u, 7u, 64u, 1023u, 2048u, 4096u, 8192u, 13000u, limit}) {
+        for (uint capacity : {1u, 2u, 3u, 5u, 7u, 8u, 9u, 14u, 20u, 27u, 35u, 44u, 54u,
+                              64u, 1023u, 2048u, 4096u, 8192u, 13000u, limit}) {
             if (run(true, base, capacity) != expected) {
                 std::fprintf(stderr, "line expansion mismatch at offset %u capacity %u\n", base, capacity);
                 std::exit(1);

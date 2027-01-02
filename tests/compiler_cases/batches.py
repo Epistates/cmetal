@@ -593,7 +593,7 @@ def batch_errors():
 def indexed_lines():
     # Dense lines need one descriptor per byte plus the newline or EOF.
     # Exercise both sides of the packed length limit and chunk boundaries.
-    sizes = [0, 1, 511, 512, 513, 1022, 1023, 1024, 1025]
+    sizes = [*range(10), 511, 512, 513, 1022, 1023, 1024, 1025]
     rows = [";" * n for n in sizes]
     for size in (1023, 1024, 1025):
         unit = source("dense.c", "#define Q 1\r\n" + "\r\n".join([*rows, ";" * size]))
@@ -601,6 +601,25 @@ def indexed_lines():
         assert result.stdout.split() == [*rows[1:], ";" * size]
         if MODE == "--verify":
             assert re.search(r"[1-9]\d* parallel line copies", result.stderr), result.stderr
+    # A cached object replacement still participates in argument prescan,
+    # function invocation across lines and later stringification.
+    unit = source("aliases.c", r'''#define A B
+#define B  7  /**/
+#define F PLUS
+#define PLUS(x) ((x)+A)
+#define QUOTE(x) #x
+#define SHOW(x) QUOTE(x)
+#define DUP(x) x x
+#define C ' '
+#define S "a b"
+#define COUNT __COUNTER__
+#define LINE __LINE__
+DUP(F(A)) SHOW(A+C/**/S)
+F
+(A) COUNT DUP(COUNT) LINE
+''')
+    expected = run(*CLANG, "-E", "-P", unit).stdout
+    assert tokens(run(*CC, "-E", unit).stdout) == tokens(expected)
     # The same lexical spans have different live macro bindings in each
     # root and after restoring a macro in the middle of a line.
     header = r'''#define ADD(a,b) ((a)+(b))

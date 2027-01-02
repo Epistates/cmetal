@@ -768,7 +768,7 @@ struct Processor {
 
     // Macro bindings change between roots and even between visits to
     // the same header. Stop at the first possible expansion in this root.
-    // Return None when the entire line was scheduled for copying.
+    // Return None once output space is reserved for the whole line.
     MC_NOINLINE uint cachedTokens(uint at, uint header) {
         uint length = LineWord::count(header), first = 0;
         if (!state->macroCount && !(header & LineWord::HasSpecial)) first = length;
@@ -786,12 +786,13 @@ struct Processor {
         if (first > MaxSteps - state->steps) first = 0;
         state->steps += first;
         uint size = LineWord::high(header) + 1;
-        if (first == length && size >= MinCopy && size <= job->capacity - job->written) {
+        if (first == length && size <= job->capacity - job->written) {
             // The newline's origin must already be valid when run() writes
             // the sentinel. No other consumer reads the text this dispatch.
             uint dst = job->base + job->written;
-            copies[job->base / MinCopy + queued++] = dst;
             origins[dst] = at;
+            if (size >= MinCopy) copies[job->base / MinCopy + queued++] = dst;
+            else copyLine(dst, words, s, location, out, origins);
             out[dst + size - 1] = '\n';
             origins[dst + size - 1] = location[at + LineWord::low(header)];
             job->written += size;
@@ -1084,6 +1085,13 @@ struct Processor {
         bool cached = m.first != None;
         ++work.expansions;
         work.cached += cached;
+        // A cached object macro with one token preserves the stream shape.
+        // Replace its spelling and hide set in place. The caller rescans it.
+        if (cached && m.arity == None && m.limit == m.first + 1 && rawTop) {
+            use.text = m.replacement;
+            stream[call.start] = use;
+            return true;
+        }
         uint i = cached ? m.first : m.replacement.begin, length = 0;
         uint limit = cached ? m.limit : m.replacement.end;
         if (!cached && m.arity != None) {
