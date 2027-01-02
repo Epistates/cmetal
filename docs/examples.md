@@ -4,6 +4,7 @@
 
 Run commands from the project root.
 
+- [Inspect the loop and its helper before and after cross-file inlining](guide.md#inline-across-source-files)
 - [Transform a polygon](#transform-a-polygon)
 - [Compute with complex numbers](#compute-with-complex-numbers)
 - [Use Arm NEON vectors](#use-arm-neon-vectors)
@@ -313,7 +314,7 @@ A `switch` evaluates its selector once. Case labels accept integer constant expr
 
 In `-std=gnu99`, [case ranges](https://gcc.gnu.org/onlinedocs/gcc/Case-Ranges.html) include both endpoints. Leave spaces around `...` between numbers. For example, `case 1 ... 12:` matches every month number from 1 through 12. Overlapping intervals are an error, including a single case inside an interval. A descending range is empty and its body is still reachable by fallthrough.
 
-At `-O1`, dense groups of keys can use local arm64 branch tables, including groups that cross zero. Sparse groups use a decision tree. Pass `-fno-jump-tables` to keep comparisons throughout, or `-fjump-tables` to restore the default. For a reproducible size comparison on zlib, Lua, SQLite and Zstandard, fetch those projects and run `python3 -B tests/code_size.py --verify` or `--cpu`. The script measures bytes in each object's `__text` section. To compare default `-O1` output with a previous build, add `--baseline /path/to/earlier/cmetal`. The baseline runs on the CPU. Use `--tail-calls` instead of `--baseline` to compare sibling calls on and off with one executable.
+At `-O1`, dense groups of keys can use local arm64 branch tables, including groups that cross zero. Sparse groups use a decision tree. Pass `-fno-jump-tables` to keep comparisons throughout, or `-fjump-tables` to restore the default. For a reproducible size comparison on zlib, Lua, SQLite and Zstandard, fetch those projects and run `python3 -B tests/code_size.py --verify` or `--cpu`. The script measures bytes in each object's `__text` section. To compare default `-O1` output with a previous build, add `--baseline /path/to/earlier/cmetal`. The baseline runs on the CPU. Use `--tail-calls` instead of `--baseline` to compare sibling calls on and off with one executable. Use `--levels` to compare each step from `-O1` through `-O3` on separate objects.
 
 Labels fall through in source order. The optional `default` can appear anywhere in the body. Use `break` to exit the nearest switch or loop, or `continue` to advance the nearest enclosing loop. Use an empty statement (`;`) after a final label with no work to do.
 

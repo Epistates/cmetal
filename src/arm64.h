@@ -1,5 +1,5 @@
 #pragma once
-#include "optimizer.h"
+#include "values.h"
 #include "arm_vectors.h"
 
 namespace mc {
@@ -246,7 +246,7 @@ struct Arm64 {
                 Op prev = ir[j - 1];
                 uint kind = prev.kind & OpcodeMask;
                 if (kind != NoOp && (prev.slot != op.slot || (kind != Load && kind != Literal &&
-                    kind != Narrow && kind != Extend && kind != AluImmediate))) break;
+                    kind != Narrow && kind != Extend && kind != AluImmediate && kind != ScaledAdd))) break;
                 --j;
             }
             count = 0;
@@ -408,6 +408,10 @@ struct Arm64 {
                     op.pc = bitBranch(prev.pc - 1, op.kind == JumpNonzero || op.kind == JumpNonzero64);
                     op.kind = TestBit | (prev.kind & (31u << LeftReg));
                     prev.kind = NoOp;
+                } else if (prev.kind == Literal && pairInput(op.kind) &&
+                           prev.slot == op.slot + 1 && prior != None) {
+                    // A materialized right constant cannot change the left local.
+                    useLocal(ir[prior], op, false);
                 } else if (prev.kind == Load) {
                     if (op.kind == Update && (op.arg & DiscardUpdate) &&
                         prev.slot == op.slot && (prev.arg & 255) == (op.arg & 255)) {
@@ -1556,6 +1560,11 @@ struct Arm64 {
                 if (op.pc) move(d, op.arg);
                 else word32(0x2a0003e0u | (op.arg << 16) | d);
                 break;
+            case ScaledAdd: {
+                uint r = input(op.slot, bindings);
+                word32(op.arg | (r << 16) | (r << 5) | d);
+                break;
+            }
             case AluImmediate:
                 word32(op.arg | (input(op.slot, bindings) << 5) | d);
                 break;
@@ -2020,12 +2029,19 @@ struct Arm64 {
 
 inline void lowerFunction(DEV const Symbol *fs, DEV Body *bodies, DEV Op *ir,
                           DEV uint *code, DEV Reloc *relocs, DEV const Records *records,
-                          uint id, uint optimize, bool siblingCalls) {
+                          uint id, uint optimize, bool siblingCalls, bool expand, bool summarize) {
     Symbol f = fs[id];
     if (!f.begin || !bodies[id].used || bodies[id].diag.error) return;
     Arm64 a = {code + f.codeBase, relocs + codeStart(f), fs, ir + f.irBase,
                records, codeLimit(f), 0, 0, 0, 0, 0, bodies[id]};
     if (optimize) {
+        if (expand && a.body.inlineCount && expandCalls(a.ir, a.body, irLimit(f), a.code, ir)) {
+            // Newly exposed constant arguments can eliminate stores,
+            // branches and more calls before register allocation.
+            simplifyBody(a.ir, a.body, fs[id], a.code);
+            if (summarize && !f.local && !a.body.references)
+                a.body.leaf = prepareLeaf(fs[id], a.body, a.ir, true);
+        }
         a.allocated = savedLocals(a.ir, a.body, f, a.code, a.limit);
         optimizeFunction(a.ir, a.body.ops);
         if (siblingCalls) a.selectTails(f, optimize >= 2);

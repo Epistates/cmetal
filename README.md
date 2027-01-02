@@ -43,6 +43,7 @@ If the current session cannot see a GPU, use `./build/cmetal --cpu examples/fibo
 | `--verify` | Also run the CPU implementation and compare preprocessing, diagnostics and output bytes |
 | `--cpu` | Run the shared passes on the CPU |
 | `--stats` | Report work counts without timing |
+| `-O3` | Rotate loops, fold constants after inlining and [inline across C files](docs/guide.md#inline-across-source-files) in executable builds |
 | `--facts` | Write [JSON for each source](docs/guide.md#inspect-function-output) with function sizes and optimization counts |
 | `--profile` | Report work counts, elapsed time, process CPU time and Metal device time |
 

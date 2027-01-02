@@ -1,3 +1,4 @@
+import json
 import re
 import os
 import random
@@ -16,6 +17,23 @@ def smoke():
     fib = ROOT / "examples/fibonacci.c"
     run(*CC, fib, "-o", "fib")
     assert run("./fib").stdout == "0 1 1 2 3 5 8 13 21 34 55 89\n"
+    mix = ROOT / "examples/mix"
+    sizes = []
+    for level in (2, 3):
+        result = run(*CC, "--batch-size", "1", "--facts", f"-O{level}", "-fuse-ld=metal",
+                     mix / "main.c", mix / "mix.c", "-o", "mix")
+        row = json.loads(result.stdout.splitlines()[0])
+        fingerprint = row["functions"][0]
+        sizes.append(fingerprint["code_bytes"])
+        assert row["cross_file_inlines"] == int(level == 3), row
+        assert [b["target"] for b in fingerprint["direct_branches"]] == (["_mix_byte"] if level == 2 else [])
+        assert run("./mix").stdout == "d40895c0\n"
+        for text in ("", "雪", "shift" * 127):
+            state = 17
+            for byte in text.encode():
+                state = ((state ^ byte) * 33) & 0xffffffff
+            assert run("./mix", text).stdout == f"{state:08x}\n"
+    assert sizes[1] < sizes[0], sizes
     polygon = ROOT / "examples/polygon.c"
     for cc in (CC, CLANG):
         run(*cc, polygon, "-o", "polygon")
@@ -96,20 +114,25 @@ def differential():
     run(*CLANG, "-c", harness, "-o", "harness.o")
     run(*CLANG, "harness.o", candidate, "-o", "expected")
     expected = run("./expected").stdout.splitlines()
-    for level in ("-O0", "-O2", "-O1"):
+    for level in ("-O0", "-O2", "-O3", "-O1"):
         run(*CC, level, "-c", candidate, "-o", "mc.o")
         run(*CLANG, "harness.o", "mc.o", "-o", "actual")
         actual = run("./actual").stdout.splitlines()
         assert len(actual) == len(expected), (level, len(actual), len(expected))
         for a, e in zip(actual, expected):
             assert a == e, f"{level} got {a}, Clang returned {e}"
+    # Compile the entire program and exercise the same cases through
+    # cross-file inlining and the CMetal calling convention at both ends.
+    result = run(*CC, "-O3", "--facts", candidate, harness, "-o", "program")
+    assert sum(json.loads(row)["cross_file_inlines"] for row in result.stdout.splitlines()) > 0
+    assert run("./program").stdout.splitlines() == expected
     # The default level must match explicit -O1, even after a repeated build.
     run(*CC, "--repeat", "2", "-c", candidate, "-o", "again.o")
     assert Path("mc.o").read_bytes() == Path("again.o").read_bytes()
     info = run("otool", "-hrv", "mc.o").stdout
     assert "ARM64" in info and "BR26" in info and "_tick" in info
     assert "_unused" not in run("nm", "mc.o").stdout
-    print(f"ok   {count:,} function results per level match Clang at -O0, -O1 and -O2, plus ABI and side effects")
+    print(f"ok   {count:,} function results per level match Clang at -O0 through -O3, plus ABI and side effects")
 
 
 def boundaries():

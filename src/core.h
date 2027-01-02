@@ -88,6 +88,7 @@ struct Unit {
     uint objects, calls, constBytes, dataBytes, bssBytes, dataRelocs;
     uint tlvCount, tlvData, tlvBss, tlvRelocs;
     uint droppedFunctions, droppedObjects, inlinedCalls, tailCalls, folds, deadStores;
+    uint wholeProgram, importBase, importCount, importedCalls;
     uint customCount, customBytes, customRelocs, subsections;
     uint initCount, finalizers, unalignedFixups;
     uint debugBudget, debugBytes, debugRelocs;
@@ -507,6 +508,7 @@ struct Body {
     uint section, dataOffset, initialCount, dynamicArrays, rowSizes, wideStack;
     uint rows, lineOffset, infoOffset, debugIndex;
     uint inlineCount, originInfo, infoIndex;
+    uint leaf; // number of temporary slots and operations in the immutable inline sequence
     uint volatileSlots[(MaxLocals + 31) / 32]; // a volatile object in any scope
 };
 

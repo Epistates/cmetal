@@ -41,11 +41,12 @@ struct CodeOptions {
     uint optimize = 1;
     bool inlineLeaves = true, jumpTables = true, siblingCalls = true, hidden = false;
     bool allowPointerSign = false, gnu = false, shareHeaders = true, guardCache = true, debug = false;
-    bool standalone = false;
+    bool standalone = false, wholeProgram = false;
     uint plainChar = CharType, version = 199901;
 
     bool operator==(const CodeOptions &other) const {
-        return optimize == other.optimize && inlineLeaves == other.inlineLeaves && hidden == other.hidden &&
+        return wholeProgram == other.wholeProgram && optimize == other.optimize &&
+               inlineLeaves == other.inlineLeaves && hidden == other.hidden &&
                allowPointerSign == other.allowPointerSign && gnu == other.gnu && shareHeaders == other.shareHeaders &&
                guardCache == other.guardCache && debug == other.debug && standalone == other.standalone &&
                plainChar == other.plainChar && version == other.version &&
@@ -177,6 +178,7 @@ struct Arena {
             f.unit.version = code.version;
             f.unit.plainChar = code.plainChar;
             f.unit.hidden = code.hidden;
+            f.unit.wholeProgram = code.wholeProgram;
             f.optimize = code.optimize;
             f.inlineLeaves = code.inlineLeaves;
             f.jumpTables = code.optimize && code.jumpTables;
@@ -252,7 +254,8 @@ struct Arena {
         return total;
     }
 
-    void reserveBackend(id<MTLDevice> device, Offsets total, uint exactFiles, uint cpuLanes) {
+    void reserveBackend(id<MTLDevice> device, Offsets total, uint exactFiles, uint cpuLanes,
+                        const CompilerInput *inputs, uint count) {
         // The CPU and large Metal inputs have completed their prefix scan.
         // Repack only backend slices. Source bytes still use textBase.
         uint slots = total.source;
@@ -274,7 +277,24 @@ struct Arena {
         }
         ensure(device, tokens, slots);
         ensure(device, trace, files.data[0].unit.debugBudget ? slots : 1);
+        // Imported leaf bodies occupy the tail of the shared IR allocation.
+        // Directory offsets are relative to the beginning of each file's imports.
+        uint working = total.ir;
+        for (uint i = 0; i < count; ++i) {
+            if (!inputs[i].imports) continue;
+            File &f = files.data[i];
+            f.unit.importBase = total.ir - f.base.ir;
+            f.unit.importCount = inputs[i].importCount;
+            if (inputs[i].imports->size() > None - total.ir) throw std::runtime_error("inline IR exceeds capacity");
+            total.ir += uint(inputs[i].imports->size());
+        }
         ensure(device, ir, total.ir);
+        if (working != total.ir) for (uint i = 0; i < count; ++i) {
+            if (auto *imports = inputs[i].imports) {
+                std::copy(imports->begin(), imports->end(), ir.data + working);
+                working += uint(imports->size());
+            }
+        }
         ensure(device, code, total.code);
         ensure(device, relocs, slots);
         ensure(device, initials, slots);
@@ -626,6 +646,7 @@ struct PreprocessorArena {
 };
 
 class Compiler {
+    friend class CompiledFile;
     id<MTLDevice> device = nil;
     id<MTLLibrary> library = nil;
     id<MTLBinaryArchive> archive = nil;
@@ -1270,7 +1291,7 @@ public:
     template<class T> static T *cpuData(Buffer<T> &buffer, uint) { return buffer.data; }
     static Scratch *cpuData(Buffer<Scratch> &buffer, uint lane) { return buffer.data + lane; }
 
-    double compilePass(Offsets total, uint count, Buffer<uchar> &sourceBuffer, bool large, uint lanes,
+    double compilePass(Offsets total, uint count, const CompilerInput *inputs, Buffer<uchar> &sourceBuffer, bool large, uint lanes,
                        bool verifyReference, bool split) {
         Arena &a = arena;
         Buffer<uint> jobs;
@@ -1314,7 +1335,7 @@ public:
             });
         }
         double gpu = large ? finish() : 0;
-        a.reserveBackend(device, total, !device || large ? count : 0, lanes);
+        a.reserveBackend(device, total, !device || large ? count : 0, lanes, inputs, count);
         if (total.block)
             dispatch(@"scanBlocks", total.block, scanBlocks, a.chunks, a.blocks);
         // The GPU and serial reference dispatch each step across the batch.
@@ -1393,83 +1414,12 @@ public:
         return gpu + finish();
     }
 
-    // Read only completed, successful files before the next batch reuses
-    // the arena. No extra GPU pass or per-function counters are needed.
-    std::string functionFacts(uint slot, const fs::path &path, std::string_view source) const {
-        @autoreleasepool {
-            NSString *input = [NSString stringWithUTF8String:path.c_str()];
-            if (!input) throw std::runtime_error("--facts needs UTF-8 file names");
-            const File &file = arena.files.data[slot];
-            const Unit &u = file.unit;
-            // Read the names that reached the linker, including asm labels
-            // and compiler helpers. The C identifier alone can be misleading.
-            const uint *object = arena.object.data + file.base.object;
-            uint table = symbolStart(u);
-            size_t strings = table + 16 * size_t(u.symbolCount);
-            if (strings + u.stringSize > u.objectSize)
-                throw std::runtime_error("invalid symbol table in function report");
-            const char *names = reinterpret_cast<const char *>(object) + strings;
-            auto symbolName = [&](uint index) -> NSString * {
-                if (index >= u.symbolCount) throw std::runtime_error("invalid function symbol");
-                uint offset = object[table / 4 + index * 4];
-                if (offset >= u.stringSize || !std::memchr(names + offset, 0, u.stringSize - offset))
-                    throw std::runtime_error("invalid function symbol name");
-                NSString *name = [NSString stringWithUTF8String:names + offset];
-                if (!name) throw std::runtime_error("invalid function symbol encoding");
-                return name;
-            };
-            auto *functions = [NSMutableArray arrayWithCapacity:u.definitions];
-            for (uint i = 0; i < u.symbols; ++i) {
-                uint id = file.base.symbol + i;
-                const Symbol &f = arena.symbols.data[id];
-                if (f.storage != Routine || !f.begin) continue;
-                if (f.name >= u.tokens) throw std::runtime_error("invalid function name index");
-                Token t = arena.tokens.data[file.base.source + f.name];
-                if (t.pos > source.size() || t.value > source.size() - t.pos)
-                    throw std::runtime_error("invalid function name range");
-                NSString *name = [[NSString alloc] initWithBytes:source.data() + t.pos
-                                                        length:t.value encoding:NSUTF8StringEncoding];
-                if (!name) throw std::runtime_error("invalid function name encoding");
-                const Body &b = arena.bodies.data[id];
-                // Unused bodies may have been cleared by layout. Report only
-                // their disposition. A C inline definition can require an import.
-                if (f.inlineOnly || !b.used) {
-                    [functions addObject:@{@"name": name, @"status": f.inlineOnly ? @"inline_only" : @"discarded"}];
-                } else {
-                    // A shared tail exit has one branch relocation even when
-                    // several IR calls reach it. Indirect calls have none.
-                    auto *branches = [NSMutableArray array];
-                    uint start = codeStart(f);
-                    if (start > u.tokens || b.relocs > u.tokens - start ||
-                        size_t(file.base.code) + f.codeBase + b.words > arena.code.capacity)
-                        throw std::runtime_error("invalid function range");
-                    for (uint j = 0; j < b.relocs; ++j) {
-                        Reloc r = arena.relocs.data[file.base.source + start + j];
-                        if (r.target & (LiteralFlag | ObjectFlag)) continue;
-                        if (r.word >= b.words || (!(r.target & RuntimeFlag) && r.target >= u.symbols))
-                            throw std::runtime_error("invalid branch relocation");
-                        uint symbol = r.target & RuntimeFlag ? u.helperSymbols[r.target & 3]
-                                                            : arena.bodies.data[file.base.symbol + r.target].symbol;
-                        NSString *target = symbolName(symbol);
-                        uint word = arena.code.data[file.base.code + f.codeBase + r.word];
-                        if (word != 0x94000000u && word != 0x14000000u)
-                            throw std::runtime_error("invalid direct branch instruction");
-                        bool defined = (object[table / 4 + symbol * 4 + 1] & 0xff00u) != 0; // n_sect
-                        [branches addObject:@{@"offset": @(4 * r.word), @"op": word == 0x94000000u ? @"bl" : @"b",
-                                              @"target": target, @"defined_here": @(defined)}];
-                    }
-                    [functions addObject:@{@"name": name, @"symbol": symbolName(b.symbol), @"status": @"emitted",
-                                           @"code_bytes": @(4 * b.words), @"direct_branches": branches,
-                                           @"calls": @(b.calls), @"tail_calls": @(b.tailCalls),
-                                           @"constant_folds": @(b.folds), @"dead_stores": @(b.deadStores)}];
-                }
-            }
-            NSDictionary *row = @{@"cmetal_facts": @1, @"input": input, @"opt": @(code.optimize),
-                                  @"inlined_calls": @(u.inlinedCalls), @"functions": functions};
-            NSData *json = [NSJSONSerialization dataWithJSONObject:row options:NSJSONWritingSortedKeys error:nullptr];
-            if (!json) throw std::runtime_error("cannot encode function facts");
-            return std::string(static_cast<const char *>(json.bytes), json.length) + '\n';
-        }
+    uint emittedCodeBytes(uint slot) const {
+        const File &file = arena.files.data[slot];
+        uint bytes = file.unit.textSize;
+        for (uint j = 0; j < file.unit.customCount && j < MaxCustomSections; ++j)
+            if (file.sections[j].code) bytes += file.sections[j].size;
+        return bytes;
     }
 
     std::vector<Product> compile(const CompilerInput *sources, uint count, const DebugInputs &debug, size_t first,
@@ -1530,7 +1480,7 @@ public:
                 });
                 cpuLanes = cpuSlots(split ? cpuLimit : count, total.source);
             }
-            gpu += compilePass(total, count, sourceBuffer, large, cpuLanes, verifyReference, split);
+            gpu += compilePass(total, count, sources, sourceBuffer, large, cpuLanes, verifyReference, split);
             if (profile && device && compactJobs(total)) {
                 // Include work already done on unaffected files when a
                 // dense declaration list triggers another submission.
@@ -1582,11 +1532,7 @@ public:
             deadStores += u.deadStores;
             calls += u.calls;
             objectBytes += u.objectSize;
-            if (profile) {
-                codeBytes += u.textSize;
-                for (uint j = 0; j < u.customCount && j < MaxCustomSections; ++j)
-                    if (file.sections[j].code) codeBytes += file.sections[j].size;
-            }
+            if (profile) codeBytes += emittedCodeBytes(i);
         }
         if (profile) {
             std::fprintf(profile, "%s | %u file%s, %u bytes, %u tokens, %u function%s, %u call%s, "

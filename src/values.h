@@ -192,4 +192,14 @@ inline bool simplifyJumps(DEV Op *ir, uint count) {
     }
     return changed;
 }
+
+MC_NOINLINE inline void simplifyBody(DEV Op *ops, REF Body &body, DEV const Symbol &sym, DEV uint *work) {
+    simplifyValues(ops, body, sym, work);
+    pruneUnreachable(ops, body, work);
+    if (simplifyJumps(ops, body.ops)) {
+        // Only a changed graph warrants another local pass.
+        simplifyValues(ops, body, sym, work);
+        pruneUnreachable(ops, body, work);
+    }
+}
 } // namespace mc

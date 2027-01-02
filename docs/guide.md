@@ -8,6 +8,7 @@ Run commands from the project root.
 - [Precompile Metal pipelines](#precompile-metal-pipelines)
 - [Troubleshooting](#troubleshooting)
 - [Choose the generated code](#choose-the-generated-code)
+- [Inline across source files](#inline-across-source-files)
 - [Inspect function output](#inspect-function-output)
 - [Debug a compiled program](#debug-a-compiled-program)
 - [Reuse the compiler between builds](#reuse-the-compiler-between-builds)
@@ -98,11 +99,13 @@ For a clean rebuild, use a fresh checkout or source extraction. `make clean` rem
 
 At the default `-O1`, CMetal inlines short private helpers, selects arm64 immediates and scaled loads, combines comparisons with branches, uses `tbz` and `tbnz` for single-bit tests and favors frequently read loop variables when assigning registers across calls. For fixed lists of up to eight integer or pointer parameters, the compiler can compute arguments directly into x0 through x7. A call immediately returned without conversion can keep its result in the ABI registers. It skips private definitions unreachable from exports, `used` symbols or named sections. A helper whose address escapes retains a standalone copy.
 
-Use `-O2` to run an additional Metal pass before inlining. It propagates integer constants inside basic blocks, evaluates constant arithmetic, drops unused stores to unaliased locals and simplifies forward jumps. For a count of folds and removed stores use `--stats`. Run `python3 -B tests/code_size.py --verify --levels` after fetching zlib, Lua, SQLite and Zstandard to [compare the generated code](architecture.md#checking-code-size-under-load). Xcode provides the same check as `testOptimizationLevels`.
+At `-O2` the compiler runs an additional pass before inlining. It propagates integer constants inside basic blocks, evaluates constant arithmetic, drops unused stores to unaliased locals and simplifies forward jumps. For a count of folds and removed stores use `--stats`. Run `python3 -B tests/code_size.py --verify --levels` after fetching zlib, Lua, SQLite and Zstandard to [compare the generated code](architecture.md#checking-code-size-under-load). Xcode provides the same check as `testOptimizationLevels`.
 
-Eligible calls in return position can branch directly to the callee at `-O1` and `-O2`. A wrapper may disappear from a backtrace, including with `-g`. Pass `-fno-optimize-sibling-calls` to keep call frames, or `-foptimize-sibling-calls` to restore this optimization. Use `--stats` to count transformed call sites. A fixed signature, register arguments and no dependence on caller storage are required. See [the code generation checks](architecture.md#arm64-tail-calls) for tested cases and limits.
+Use `-O3` for loop rotation and another round of constant folding after inlining. An executable built from C sources can also [inline functions across files](#inline-across-source-files). Measure the resulting program on your inputs. A higher level can cost more compilation time or produce a larger function.
 
-Use `-fno-inline` to keep private helpers separate at `-O1`, or mark an individual function with `__attribute__((noinline))`. The last of `-finline` and `-fno-inline` wins. Use `-O0` to keep all private definitions and disable both inlining and instruction optimization. All three levels run on Metal by default, check every definition and remove unreachable branches such as `if (0)` so a disabled feature can reference an absent library.
+Eligible calls in return position can branch directly to the callee at `-O1` and above. A wrapper may disappear from a backtrace, including with `-g`. Pass `-fno-optimize-sibling-calls` to keep call frames, or `-foptimize-sibling-calls` to restore this optimization. Use `--stats` to count transformed call sites. A fixed signature, register arguments and no dependence on caller storage are required. See [the code generation checks](architecture.md#arm64-tail-calls) for tested cases and limits.
+
+Use `-fno-inline` to disable inlining at any level, or mark an individual function with `__attribute__((noinline))`. The last of `-finline` and `-fno-inline` wins. Use `-O0` to keep all private definitions and disable both inlining and instruction optimization. All four levels run on Metal by default, check every definition and remove unreachable branches such as `if (0)` so a disabled feature can reference an absent library.
 
 ```sh
 ./build/cmetal --verify -O0 -c examples/polygon.c -o build/plain.o
@@ -115,6 +118,27 @@ xcrun otool -tv build/optimized.o
 ./build/cmetal --verify --stats -finline -c tests/inline_calls.c -o build/inlined.o
 ```
 
+## Inline across source files
+
+Compile [the loop](../examples/mix/main.c) and [its helper](../examples/mix/mix.c) in one request. Setting the batch size to one forces the two files into separate compiler submissions. Both programs print `d40895c0` for the default input.
+
+```sh
+for level in 2 3; do
+    ./build/cmetal --verify --batch-size 1 -O"$level" --stats --facts -fuse-ld=metal \
+        examples/mix/main.c examples/mix/mix.c -o "build/mix$level"
+    "./build/mix$level"
+done
+xcrun otool -tvV build/mix3
+```
+
+Look for `fingerprint` in the first JSON line of each build. At `-O2`, its `direct_branches` list includes a `bl` to `_mix_byte`. At `-O3` this list is empty and the file reports one `cross_file_inlines` site. The loop uses an exclusive OR and a shifted add to compute the new state. The compiler still emits the externally visible helper. You can omit `-fuse-ld=metal` to use Apple’s linker.
+
+The optimization applies when a single invocation links C sources into an executable or a freestanding ELF image. Supply all source files together. The compiler can inline strong definitions with matching, fixed signatures and short, straight-line bodies. It keeps the source files separate, including their macros, private names and header state. It can also follow a chain of single tail branches. A cycle supplies no inline body.
+
+Debug information, `-fno-inline`, existing objects or archives, partial links, shared libraries and bundles disable this whole-program step. Separate `-c` builds still benefit from local optimizations. `-g` keeps the original loop layout and inline locations. See [what the optimizer checks](architecture.md#whole-program-optimization-at--o3) for the limits.
+
+The driver first compiles all sources, then recompiles only callers with eligible matches using their original preprocessed text. It can take more time and retain more memory. Batch statistics include the work of both passes. The `whole program` summary counts files recompiled, files with substitutions, cross-file call sites and final code bytes. Use the final [function reports](#inspect-function-output) to inspect individual bodies.
+
 ## Inspect function output
 
 Use `--facts` to see what changed in generated code without measuring elapsed time. For example, this reports the function that contains the tail call in the Fibonacci example.
@@ -123,13 +147,14 @@ Use `--facts` to see what changed in generated code without measuring elapsed ti
 ./build/cmetal --verify --facts -O2 -c examples/fibonacci.c -o build/fibonacci.o
 ```
 
-CMetal writes one JSON object per C input to stdout in command line order. It reports only the last pass of `--repeat`. With `--verify` it compares each record against the CPU reference. You can also pass `--stats` or `--profile` for batch totals on stderr.
+CMetal writes one JSON object per C input to stdout in command line order. It reports the objects selected for output on the last pass of `--repeat`, including any whole program substitutions. With `--verify` it compares each record against the CPU reference. You can also pass `--stats` or `--profile` for batch totals on stderr.
 
 | Field | Meaning |
 | --- | --- |
 | `cmetal_facts` | Format version, currently 1 |
 | `input`, `opt` | Input path and optimization level |
-| `inlined_calls` | Number of call sites inlined across the translation unit |
+| `inlined_calls` | Number of call sites inlined in this source, including imported sequences |
+| `cross_file_inlines` | Subset of `inlined_calls` supplied by a definition in another source |
 | `functions` | Functions with bodies, in symbol order. Each has a C `name` and a `status` of `emitted`, `discarded` or `inline_only` |
 | `symbol` | Mach-O name of the emitted function, including any assembler label |
 | `code_bytes` | Bytes of arm64 instructions for an emitted function, excluding separate registration helpers, literal data and debug sections |
@@ -153,7 +178,7 @@ xcrun lldb --batch -o 'image lookup -n measure' \
   -o 'breakpoint set -f polygon.c -l 21' build/polygon-debug
 ```
 
-All three optimization levels support debugging. Code removed by optimization has no address to stop at. Line records use the physical file, line and byte column of each surviving statement, including macro invocations and code in headers. A multiline expression can share a single location. Local variable values, types and macro definitions are outside this mode. Use `-g0` to disable debug output. The last debug option wins.
+All four optimization levels support debugging. Code removed by optimization has no address to stop at. Line records use the physical file, line and byte column of each surviving statement, including macro invocations and code in headers. A multiline expression can share a single location. Local variable values, types and macro definitions are outside this mode. Use `-g0` to disable debug output. The last debug option wins.
 
 When linking directly, CMetal runs Apple's `dsymutil` before releasing its temporary objects. Keep the bundle beside the executable for LLDB. Debug builds record the working directory and source paths, so use the same input spellings and working directory to reproduce an object byte for byte.
 

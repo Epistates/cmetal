@@ -56,9 +56,9 @@ def measure(compiler, options, directory, flags, files):
     sections = [text_section(directory / f.with_suffix(".o").name) for f in files]
     # ADR x15, .+12 / ADD x15, x15, w8, UXTW #2 / BR x15
     dispatch = struct.pack("<3I", 0x1000006f, 0x8b2849ef, 0xd61f01e0)
-    if "-O2" in options or "-O1" in options:
+    if any(level in options for level in ("-O1", "-O2", "-O3")):
         counts = re.findall(r"(\d+) constant folds, (\d+) dead stores", result.stderr)
-        assert bool(counts) == ("-O2" in options), result.stderr
+        assert bool(counts) == ("-O1" not in options), result.stderr
         sites = tuple(sum(map(int, col)) for col in zip(*counts))
     elif "--stats" in options:
         counts = re.findall(r"(\d+) tail calls?\b", result.stderr)
@@ -79,7 +79,7 @@ def main():
                             help="compare -O1 against an earlier CMetal executable running its CPU passes")
     comparison.add_argument("--tail-calls", action="store_true",
                             help="compare -O1 with and without sibling call optimization")
-    comparison.add_argument("--levels", action="store_true", help="compare -O1 and -O2")
+    comparison.add_argument("--levels", action="store_true", help="compare adjacent levels from -O1 through -O3")
     args = parser.parse_args()
     cc = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
     compiler = [cc, "--verify" if args.verify else "--cpu"]
@@ -92,22 +92,25 @@ def main():
             options = (["--stats", "-fno-optimize-sibling-calls"], ["--stats", "-foptimize-sibling-calls"])
             headings, label = "    off      on", " sites"
         elif args.levels:
-            options = (["--stats", "-O1"], ["--stats", "-O2"])
-            headings, label = "    -O1     -O2", " folds stores"
+            options = [["--stats", level] for level in ("-O1", "-O2", "-O3")]
+            headings, label = "from to   before   after", " folds stores"
         print(f"project objects {headings}    delta   smaller equal larger {label}", flush=True)
         for name, flags, files in inputs():
             if not files or not all(p.is_file() for p in files):
                 parser.error(f"missing {name} sources, see the README for fetch targets")
             before, old_sites = measure(baseline, options[0], Path(tmp) / (name + "-before"), flags, files)
-            after, sites = measure(compiler, options[1], Path(tmp) / (name + "-after"), flags, files)
             if not args.baseline:
                 assert not old_sites
-            info = " ".join(f"{n:6}" for n in sites) if args.levels else f"{sites:6}"
-            deltas = [b - a for a, b in zip(before, after)]
-            smaller = sum(d < 0 for d in deltas)
-            larger = sum(d > 0 for d in deltas)
-            print(f"{name:7} {len(files):7} {sum(before):7} {sum(after):7} {sum(deltas):+8} "
-                  f"{smaller:9} {deltas.count(0):5} {larger:6} {info}", flush=True)
+            for i, changes in enumerate(options[1:], start=1):
+                after, sites = measure(compiler, changes, Path(tmp) / f"{name}-{i}", flags, files)
+                info = " ".join(f"{n:6}" for n in sites) if args.levels else f"{sites:6}"
+                deltas = [b - a for a, b in zip(before, after)]
+                smaller = sum(d < 0 for d in deltas)
+                larger = sum(d > 0 for d in deltas)
+                step = f"-O{i} -O{i+1} " if args.levels else ""
+                print(f"{name:7} {len(files):7} {step}{sum(before):7} {sum(after):7} {sum(deltas):+8} "
+                      f"{smaller:9} {deltas.count(0):5} {larger:6} {info}", flush=True)
+                before = after
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """Link and boot freestanding arm64 images on Apple silicon."""
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -85,7 +86,7 @@ def check_elf(image, base):
 def runners(cc, folder):
     hosts = []
     builds = [("clang", CLANG)]
-    for opt in ("-O0", "-O1", "-O2"):
+    for opt in ("-O0", "-O1", "-O2", "-O3"):
         builds += [(opt + "-apple", [*cc, opt]), (opt + "-metal", [*cc, opt, "-fuse-ld=metal"])]
     for label, compiler in builds:
         host = folder / ("vm-" + label)
@@ -145,18 +146,19 @@ def returns(n, value):
 def multicore(cc, hosts, folder):
     data = (ROOT / "src/compiler.metal").read_bytes()
     guests = []
-    for opt, base in (("-O0", 0x40000000), ("-O1", 0x40004000), ("-O2", 0x140000000)):
+    for opt, base in (("-O0", 0x40000000), ("-O1", 0x40004000), ("-O2", 0x140000000), ("-O3", 0x150000000)):
         image = folder / (opt[1:] + ".elf")
         dep = image.with_suffix(".d")
         args = [*cc, opt, "-std=c23", "--stats", "--embed-dir", ROOT / "src", "--emit-elf", image,
                 "-MD", "-MF", dep, *GUEST]
-        if opt != "-O0":
-            args.extend([f"--image-base={base:#x}", "-g" if opt == "-O2" else "-gline-tables-only"])
+        args.append(f"--image-base={base:#x}")
+        if opt in ("-O1", "-O2"):
+            args.append("-g" if opt == "-O2" else "-gline-tables-only")
         p = run(*args, "--batch-size", "1")
         assert "ELF64 | 3 load segments" in p.stderr and "0 imports" in p.stderr, p.stderr
         symbols, byname = check_elf(image, base)
         assert "count_bytes" in symbols and "input" in symbols and ".bss" in byname
-        if opt != "-O0":
+        if opt in ("-O1", "-O2"):
             assert {".debug_info", ".debug_line", ".debug_abbrev", ".debug_ranges"} <= byname.keys()
             run("xcrun", "dwarfdump", "--verify", image)
             for function, filename in (("_start", "kernel.c"), ("count_bytes", "scan.c")):
@@ -197,7 +199,7 @@ def freestanding_zlib(cc, hosts, folder, root):
     image = folder / "zlib.elf"
     value = zlib.crc32(data) << 32 | len(data)
     checks = 0
-    for opt in ("-O0", "-O1", "-O2"):
+    for opt in ("-O0", "-O1", "-O2", "-O3"):
         run(*cc, opt, "-std=c23", "-DZ_SOLO", "-I", root, "--embed-dir", folder,
             "--emit-elf", image, ROOT / "tests/boot_zlib.c", *units)
         symbols, sections = check_elf(image, 0x40000000)
@@ -209,6 +211,25 @@ def freestanding_zlib(cc, hosts, folder, root):
                 assert result.stdout == returns(n, value), result
                 checks += 1
     print(f"ok   {checks} zlib boots, 6 Z_SOLO sources, {len(data):,} bytes and CRC per core")
+
+
+def linked_guest(cc, hosts, folder):
+    mix = ROOT / "examples/mix"
+    guest = folder / "mix-start.c"
+    guest.write_text("""
+#include "mix.h"
+unsigned long _start(unsigned long id, unsigned long cores) {
+    return mix_byte(17, (unsigned)cores);
+}
+""")
+    image = folder / "mix.elf"
+    result = run(*cc, "-O3", "--batch-size", "1", "--facts", "-I", mix, "--emit-elf", image,
+                 guest, mix / "mix.c")
+    assert json.loads(result.stdout.splitlines()[0])["cross_file_inlines"] == 1
+    for n in (1, 4):
+        for host in hosts:
+            assert run(host, image, str(n)).stdout == returns(n, (17 ^ n) * 33)
+    print("ok   cross-file ELF inlining on one and four cores")
 
 
 def addresses(cc, hosts, folder):
@@ -328,6 +349,7 @@ def main():
         loader_errors(hosts, image, folder)
         invalid_links(cc, folder)
         addresses(cc, hosts, folder)
+        linked_guest(cc, hosts, folder)
         if (args.zlib / "zlib.h").is_file():
             freestanding_zlib(cc, hosts, folder, args.zlib)
         else:

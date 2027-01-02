@@ -26,7 +26,7 @@ make metal-lines-embedded CMETAL_MODE=--verify
 ./build/metal-lines-embedded src/compiler.metal src/main.mm
 ```
 
-The program treats each LF byte as one line break, starts at line 1 and accepts up to 16 MiB per file. It checks every GPU result on the CPU before printing a summary. Run `make test-metal-host-metal` or Xcode’s `testMetalHost` to compare both hosts with Clang and all three CMetal optimization levels on empty, binary and multi-group inputs.
+The program treats each LF byte as one line break, starts at line 1 and accepts up to 16 MiB per file. It checks every GPU result on the CPU before printing a summary. Run `make test-metal-host-metal` or Xcode’s `testMetalHost` to compare both hosts with Clang and CMetal at `-O0` through `-O3` on empty, binary and multi-group inputs.
 
 ## Boot a freestanding arm64 program
 
@@ -40,7 +40,9 @@ xcrun dwarfdump --verify build/kernel.elf
 
 This requires an Apple silicon Mac with hardware virtualization available to the process. The Make target builds an ad hoc signed host with the [Hypervisor entitlement](../examples/boot/hypervisor.plist) and a separate static ELF64 guest. It starts no background service. Use the included loader for your own test images. It has a 15-second watchdog and a small console interface.
 
-Use `make test-boot-metal` or Xcode’s `testFreestanding` to compare CMetal with the Apple SDK host. If `ld.lld` is installed, the test also builds an independent Clang ELF guest. Run `make fetch-zlib` beforehand to add a guest that decompresses an embedded stream using six unmodified zlib sources in `Z_SOLO` mode. For the loader contract and limits see [Link a freestanding ELF image](#link-a-freestanding-elf-image).
+Use `make test-boot-metal` or Xcode’s `testFreestanding` to boot each of four CMetal guests with one, two and four virtual CPUs. The test uses nine hosts, one built with Clang and eight built with CMetal at `-O0` through `-O3` with both linkers. A separate `-O3` guest calls the [mixing function](../examples/mix/mix.c) across file boundaries. The test checks that the call was inlined, then verifies the result on one and four virtual CPUs.
+
+If `ld.lld` is installed, the test also builds an independent Clang ELF guest. Run `make fetch-zlib` beforehand to add a guest that decompresses an embedded stream using six unmodified zlib sources in `Z_SOLO` mode. For the loader contract and limits see [Link a freestanding ELF image](#link-a-freestanding-elf-image).
 
 ## Link a freestanding ELF image
 

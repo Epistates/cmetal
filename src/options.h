@@ -192,7 +192,7 @@ struct Options {
             else if (arg == "-g" || arg == "-gline-tables-only") code.debug = true;
             else if (arg == "-g0") code.debug = false;
             else if (arg == "-O1" || arg == "-O") code.optimize = 1;
-            else if (arg == "-O2") code.optimize = 2;
+            else if (arg == "-O2" || arg == "-O3") code.optimize = uint(arg[2] - '0');
             else if (arg == "-fno-inline" || arg == "-finline") code.inlineLeaves = arg == "-finline";
             else if (arg == "-fno-jump-tables" || arg == "-fjump-tables") code.jumpTables = arg == "-fjump-tables";
             else if (arg == "-fno-optimize-sibling-calls" || arg == "-foptimize-sibling-calls")
@@ -336,6 +336,11 @@ struct Options {
             if (!elfBase) elfBase = 0x40000000u;
         } else if (elfBase) throw std::runtime_error("--image-base requires --emit-elf");
         else if (metalLink) selectLibraries();
+        // Executable links bind strong definitions in these inputs. Leave
+        // relocatables, dynamically replaceable code and debug scopes alone.
+        code.wholeProgram = code.optimize == 3 && code.inlineLeaves && !code.debug &&
+                            nativeTool() && !archive && !relocatable && !image.library && !image.bundle &&
+                            binaries.empty();
     }
 };
 } // namespace mc

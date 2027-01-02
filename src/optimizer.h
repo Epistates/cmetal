@@ -6,8 +6,9 @@ namespace mc {
 
 // Target selection runs on the worker that owns a function's IR. Keep
 // indices intact: a removed op emits no words and retains its branch PC.
+enum : uint { MaxLeafArgs = 4, MaxLeafOps = 8 };
 enum : uint {
-    AluImmediate = 1024, CompareImmediate, CompareFlags, RegisterUpdate,
+    AluImmediate = 1024, ScaledAdd, CompareImmediate, CompareFlags, RegisterUpdate,
     MoveTemp, InlineSequence, TestBit, TailCall, TailExit,
     Reachable = 1u << 30, BlockEntry = 1u << 31
 };
@@ -78,6 +79,16 @@ inline bool selectImmediate(REF Op &op, U64 value) {
         if (power && (k == '*' || (k == '/' && unsignedInteger(op.arg)))) {
             value = 63 - leadingZeros(value);
             k = k == '*' ? Shl : Shr;
+        } else if (k == '*') {
+            // ADD/SUB shifted register computes x * (1 +/- 2^k) with
+            // a single instruction. Subtract modulo the operand width.
+            U64 delta = wide ? value - 1 : uint(value - 1);
+            bool subtract = (delta & (delta - 1)) != 0;
+            if (subtract) delta = wide ? 1 - value : uint(1 - value);
+            if (!delta || (delta & (delta - 1))) return false;
+            inst = subtract ? 0x4b000000u : 0x0b000000u;
+            op = Op{ScaledAdd, sf | inst | ((63 - leadingZeros(delta)) << 10), op.slot, 0};
+            return true;
         } else if (power && k == '%' && unsignedInteger(op.arg)) {
             --value;
             k = '&';
@@ -298,28 +309,182 @@ inline void markDefinition(DEV const Symbol *fs, DEV Body *bodies, DEV uint *que
     }
 }
 
+// Only internal control flow can move. Static label fixups and the debug
+// row table also refer to original indices and stay on the fixed layout.
+inline bool pinnedOperation(uint kind) {
+    return kind == LabelTarget || kind == LabelAddress || kind == IndirectJump;
+}
+
+inline void retarget(REF Op &op, DEV const uint *positions) {
+    if (branch(op.kind)) op.arg = positions[op.arg];
+    if (op.kind == Jump && (op.slot & LoopBack))
+        op.slot = LoopBack | positions[op.slot & ~LoopBack];
+}
+
+// Reorder whole ranges without rescanning nested loops. Index n is
+// the list sentinel. The unfilled code slice has room for 2*(n+1)
+// words for every non-assembly function, even at the IR bound.
+struct LoopOrder {
+    DEV uint *next, *prev;
+    void link(uint left, uint right) {
+        next[left] = right;
+        prev[right] = left;
+    }
+};
+
+MC_NOINLINE inline void layoutLoops(DEV Op *ir, uint n, DEV uint *work) {
+    bool change = false;
+    for (uint j = 0; j < n; ++j) {
+        Op op = ir[j];
+        if (pinnedOperation(op.kind)) return;
+        if (op.kind == Jump && (op.slot & LoopBack)) change = true;
+    }
+    if (!change) return;
+    LoopOrder order = {work, work + n + 1};
+    for (uint j = 0; j < n; ++j) order.link(j, j + 1);
+    order.link(n, 0);
+    // The parser closes inner loops first. Use current neighbors for
+    // each splice since either adjacent statement may already have moved.
+    for (uint j = 0; j < n; ++j) {
+        Op op = ir[j];
+        if (op.kind != Jump || !(op.slot & LoopBack)) continue;
+        uint test = op.slot & ~LoopBack, step = op.arg, back = j;
+        if (step > test) {
+            // A for loop starts as test, jump over step, step, jump to
+            // test, body, jump to step. Put the body before the step.
+            uint skip = step - 1;
+            back = ir[skip].arg - 1;
+            uint beginStep = order.next[skip], after = order.next[j];
+            order.link(skip, order.next[back]);
+            order.link(j, beginStep);
+            order.link(back, after);
+            ir[skip].kind = ir[j].kind = NoOp;
+            ir[back].slot = op.slot;
+        }
+        if (op.pc == None) continue; // for (;;) keeps its back edge
+        // Move the jump to the entry and the test to the bottom. All
+        // continues still name the original step or test. A loop with
+        // an empty body branches directly back to its test.
+        uint cond = op.pc, body = order.next[cond];
+        uint last = order.prev[back], after = order.next[back];
+        order.link(order.prev[test], back);
+        if (body == back) order.link(back, test);
+        else {
+            order.link(back, body);
+            order.link(last, test);
+        }
+        order.link(cond, after);
+        ir[back] = Op{Jump, test, 0, 0};
+        ir[cond].kind = ir[cond].kind == JumpZero ? JumpNonzero : JumpNonzero64;
+        ir[cond].arg = body == back ? test : body;
+    }
+    DEV uint *positions = order.prev;
+    uint at = order.next[n];
+    for (uint j = 0; j < n; ++j) {
+        positions[at] = j;
+        at = order.next[at];
+    }
+    // Retarget before consuming the permutation one cycle at a time.
+    for (uint j = 0; j < n; ++j) {
+        Op op = ir[j];
+        retarget(op, positions);
+        ir[j] = op;
+    }
+    for (uint j = 0; j < n; ++j) {
+        if (positions[j] == j) continue;
+        Op carry = ir[j];
+        at = j;
+        do {
+            uint dest = positions[at];
+            positions[at] = at;
+            Op prior = ir[dest];
+            ir[dest] = carry;
+            carry = prior;
+            at = dest;
+        } while (at != j);
+    }
+}
+
 inline Op atCallSite(Op part, uint base) {
     part.slot += base;
     if (part.kind == MoveTemp) part.arg += base;
     return part;
 }
 
+// Materialize a short inline sequence before register selection when
+// it fits. Keep the compact form for callers with external IR indices.
+// A caller with references cannot own a shared leaf copy of its own.
+MC_NOINLINE inline bool expandCalls(DEV Op *ir, REF Body &body, uint limit,
+                                    DEV uint *positions, DEV const Op *module) {
+    uint count = body.ops, size = count;
+    for (uint j = 0; j < count; ++j) {
+        Op op = ir[j];
+        if (pinnedOperation(op.kind)) return false;
+        positions[j] = j + size - count;
+        if (op.kind == InlineSequence) size += op.pc - 1;
+    }
+    if (size == count) return true;
+    if (size > limit) return false;
+    for (uint n = count; n; ) {
+        uint j = --n, dest = positions[j];
+        Op op = ir[j];
+        if (op.kind == InlineSequence) {
+            for (uint k = 0; k < op.pc; ++k)
+                ir[dest + k] = atCallSite(module[op.arg + k], op.slot);
+        } else {
+            retarget(op, positions);
+            ir[dest] = op;
+        }
+    }
+    body.ops = size;
+    return true;
+}
+
 // Only a direct invocation can lose its edge. A function pointer,
 // alias, initializer or assembly reference still needs the symbol.
+// Imported sequences live beyond the file's working IR. The sorted
+// directory keys each approved edge by target and caller. An unrelated
+// call to a wrapper's target must not also expand the wrapper itself.
+inline uint inlineEdge(uint target, uint caller) {
+    static_assert(MaxSymbols <= 65536, "two file-local symbol IDs must fit in a word");
+    return target * MaxSymbols + caller;
+}
+
+inline uint importSequence(DEV const Unit &u, DEV const Op *ir, uint edge, REF uint &start) {
+    uint left = 0, right = u.importCount;
+    while (left < right) {
+        uint mid = (left + right) / 2;
+        Op entry = ir[u.importBase + mid];
+        if (entry.slot == edge) {
+            start = u.importBase + entry.arg;
+            return entry.pc;
+        }
+        if (entry.slot < edge) left = mid + 1;
+        else right = mid;
+    }
+    return 0;
+}
+
 inline bool replaceCall(DEV Op &site, DEV Op *ir, DEV const Symbol *fs,
-                        DEV Body *bodies, DEV const uint *code, uint caller, uint held) {
+                        DEV Body *bodies, DEV Unit &u, uint caller, uint held) {
     if (site.kind != Invoke && site.kind != InvokeDiscard) return false;
     uint target = site.arg;
     DEV const Symbol &f = fs[target];
-    if (!f.local || !f.begin || f.inlineOnly || bodies[target].references) return false;
-    // A reference-free function has an unused first reference word.
-    uint leaf = code[f.codeBase];
+    uint start = 0, leaf = 0;
+    if (f.begin && !f.inlineOnly) {
+        leaf = bodies[target].leaf;
+        start = f.irBase + bodies[target].ops;
+    }
+    // A one-instruction forwarding definition in this file can resolve
+    // to an imported leaf too. Keep its original symbol and branch.
+    bool imported = !leaf && u.importCount;
+    if (imported) leaf = importSequence(u, ir, inlineEdge(target, caller), start);
     if (!leaf) return false;
     uint temps = held + site.slot + (leaf >> 8);
     if (temps > MaxValues) return false;
     if (temps > bodies[caller].temps) bodies[caller].temps = temps;
     --bodies[caller].calls;
-    uint start = f.irBase + bodies[target].ops;
+    if (imported) ++u.importedCalls;
     if ((leaf & 255) == 1) site = atCallSite(ir[start], site.slot);
     else site = Op{InlineSequence, start, site.slot, leaf & 255};
     return true;
@@ -330,7 +495,7 @@ inline bool replaceCall(DEV Op &site, DEV Op *ir, DEV const Symbol *fs,
 inline void reachDefinitions(DEV Unit &u, DEV const Symbol *fs, DEV Body *bodies,
                              DEV const Initial *initials, DEV const uint *code,
                              DEV uint *queue, DEV Op *ir, DEV LineRow *trace, bool optimize) {
-    bool prune = optimize && u.localCount;
+    bool prune = optimize && (u.localCount || u.wholeProgram);
     uint tail = 0;
     for (uint i = 0; i < u.symbols; ++i) {
         Diagnostic d = bodies[i].diag;
@@ -361,17 +526,18 @@ inline void reachDefinitions(DEV Unit &u, DEV const Symbol *fs, DEV Body *bodies
                 // tokens beyond the statement mark. Keep both source
                 // positions until the instruction addresses are final.
                 bool room = !trace || caller.rows + 1 + 2 * (caller.inlineCount + 1) <= f.end - codeStart(f);
-                if (!room || !replaceCall(site, ir, fs, bodies, code, i, ref >> 24)) {
+                if (!room || !replaceCall(site, ir, fs, bodies, u, i, ref >> 24)) {
                     markDefinition(fs, bodies, queue, tail, target);
                     continue;
                 }
                 ++u.inlinedCalls;
                 if (trace) {
-                    uint end = f.end - 2 * caller.inlineCount++;
+                    uint end = f.end - 2 * caller.inlineCount;
                     trace[end - 1] = LineRow{at, trace[codeStart(fs[target]) + 1].file, 0, 0};
                     trace[end - 2] = LineRow{target, pos, 0, 0};
                     bodies[target].originInfo = 1;
                 }
+                ++caller.inlineCount;
             }
         }
     }
@@ -439,7 +605,7 @@ inline bool pairInput(uint k) {
            k == '&' || k == '|' || k == '^' || k == Shl || k == Shr;
 }
 inline bool singleInput(uint k) {
-    return k == AluImmediate || k == CompareImmediate || k == FieldAddress || k == ReadMemory ||
+    return k == AluImmediate || k == ScaledAdd || k == CompareImmediate || k == FieldAddress || k == ReadMemory ||
            k == Extend || k == Narrow || k == Neg || k == '~' || k == '!' || k == ToBool || k == BitQuery;
 }
 inline bool redirectResult(uint k) {
@@ -453,43 +619,51 @@ inline bool redirectResult(uint k) {
 // The parser owns this function's entire IR interval. Keep the copy
 // beyond the live operations so a concurrent lowering worker can still
 // emit the original function for an address taken elsewhere.
-MC_NOINLINE inline uint prepareLeaf(DEV const Symbol &f, REF const Body &body, DEV Op *ir) {
-    if (!f.local || f.attrs.flags || f.attrs.section || f.attrs.label || f.paramList != FixedList ||
-        f.arity > 4 || f.boundParams || f.identifierList || f.stride || isVoid(f.type) ||
-        body.calls || body.literals || body.locals != f.arity || body.arrayBytes || body.rowSizes ||
-        body.dynamicArrays || body.ops < 3 || body.ops > 18 || ir[body.ops - 2].kind != Ret ||
-        body.ops * 2 > irLimit(f)) return 0;
+MC_NOINLINE inline uint prepareLeaf(DEV const Symbol &f, REF const Body &body, DEV Op *ir, bool defer) {
+    if (f.attrs.flags || f.attrs.section || f.attrs.label || f.attrs.alias || f.paramList != FixedList ||
+        f.arity > MaxLeafArgs || f.boundParams || f.identifierList || f.stride || isVoid(f.type) ||
+        body.calls || body.literals || body.arrayBytes || body.rowSizes || body.dynamicArrays ||
+        body.ops < 3 || ir[body.ops - 2].kind != Ret) return 0;
     for (uint i = 0; i < f.arity; ++i) {
         if (isVolatile(f.types[i]) || indirectValue(f.types[i])) return 0;
     }
 
     DEV Op *copy = ir + body.ops;
-    uint count = body.ops - 2; // exclude the return and implicit exit
-    for (uint i = 0; i < count; ++i) {
+    // Skip slots vacated by constant propagation and dead stores. Even a
+    // body that declared locals can be a leaf if none remain live.
+    uint count = 0, space = irLimit(f) - body.ops;
+    for (uint i = 0; i < body.ops - 2; ++i) {
         Op op = ir[i];
         uint k = op.kind;
+        if (k == NoOp) continue;
+        if (count == 16 || count + 1 >= space) return 0; // allow a trailing move
         if (k == Load) {
             if ((op.arg & 255) >= f.arity) return 0;
         } else if (k == ReadMemory) {
             if (isVolatile(op.arg)) return 0;
         } else if (!singleInput(k) && !pairInput(k) && k != Literal &&
-                   k != ConvertReal && !byteSwap(k) && k != NoOp) return 0;
-        copy[i] = op;
+                   k != ConvertReal && !byteSwap(k)) return 0;
+        copy[count++] = op;
     }
-    optimizeFunction(copy, count);
+    if (!count) return 0;
+    // Keep constants and arithmetic separate for the caller's value
+    // pass. Compact inlining at lower levels performs selection here.
+    if (!defer) optimizeFunction(copy, count);
 
-    // If an argument is needed after its slot would have been
-    // overwritten, put the computation above all of the arguments.
-    uint writes = 0, extra = 0;
+    // A binary operation consumes both slots. Folding or register
+    // selection can bypass either producer, even when the machine
+    // instruction only overwrites the left operand. If a later load
+    // needs either parameter, compute above the original arguments.
+    uint consumed = 0, extra = 0;
     for (uint i = 0; i < count; ++i) {
         Op op = copy[i];
         if (op.kind == NoOp) continue;
         if (op.kind == Load) {
             uint param = op.arg & 255;
-            if (writes & (1u << param)) { extra = f.arity; break; }
+            if (consumed & (1u << param)) { extra = f.arity; break; }
             if (param == op.slot) continue;
         }
-        if (op.slot < f.arity) writes |= 1u << op.slot;
+        if (op.slot < f.arity) consumed |= (pairInput(op.kind) ? 3u : 1u) << op.slot;
     }
     uint size = 0, span = f.arity;
     for (uint i = 0; i < count; ++i) {
@@ -507,7 +681,7 @@ MC_NOINLINE inline uint prepareLeaf(DEV const Symbol &f, REF const Body &body, D
     }
     if (extra) copy[size++] = Op{MoveTemp, extra, 0, 0};
     if (!size) copy[size++] = Op{NoOp, 0, 0, 0}; // identity
-    return size <= 6 ? (span << 8) | size : 0;
+    return size <= (defer ? MaxLeafOps : 6u) ? (span << 8) | size : 0;
 }
 
 // Assign heavily used, non-escaping scalar slots to x20..x27 in functions
@@ -524,7 +698,7 @@ MC_NOINLINE inline U64 savedLocals(DEV Op *ir, REF const Body &body, REF const S
         score[j] = fixed ? None : 0;
     }
     // Walk backwards so the latch tells us where each loop starts.
-    // The only backward test before instruction selection is do-while.
+    // Rotated loops and do-while have a backward test.
     // Count loops sharing a header in the unused register fields, and
     // restore kind before the next pass reads it. Switch dispatch and
     // ordinary gotos must not inflate this estimate.

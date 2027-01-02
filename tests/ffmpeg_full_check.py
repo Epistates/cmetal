@@ -33,6 +33,7 @@ SPLITS = {
 }
 GROUPS = ["Core", *(g for groups in SPLITS.values() for g in groups)]
 DIRECTORIES = (*LIBRARIES, "fftools")
+LEVELS = ("1", "2", "3")
 
 
 def compile_plan(build):
@@ -161,8 +162,8 @@ def compile_group(root, output, plan, group, objects, cc, mode, level):
     for args, reply in zip(jobs, replies):
         if reply["status"] or (mode == "--verify" and reply["pipelines"] < 14):
             raise SystemExit(f"{group} {args[-2:]} failed\n{reply['stderr'][:1800]}")
-        if (" constant folds" in reply["stderr"]) != (level == "2"):
-            raise SystemExit(f"{group} missing or unexpected -O2 pass in worker response")
+        if (" constant folds" in reply["stderr"]) != (int(level) >= 2):
+            raise SystemExit(f"{group} unexpected constant folding statistics for -O{level}")
     expected = exported_objects([build / p for p in objects], root)
     actual = exported_objects([output / p for p in objects], root)
     if not actual or expected != actual:
@@ -292,7 +293,7 @@ def validate(root, output, plan, parts, cc, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("-O", choices=("1", "2"), dest="level",
+    parser.add_argument("-O", choices=LEVELS, dest="level",
                         help="CMetal optimization level, also saved by --prepare for Xcode groups")
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--verify", action="store_true")
@@ -317,7 +318,7 @@ def main():
         selected = root / "optimization"
         if not args.level and selected.is_file():
             level = selected.read_text().strip()
-            if level not in ("1", "2"):
+            if level not in LEVELS:
                 parser.error(f"invalid optimization level in {selected}")
         output, parts = output_dir(root, mode, level), partition(plan)
         if args.group:

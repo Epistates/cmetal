@@ -41,6 +41,8 @@ def sources():
                  "scripts/check-docs.py", "scripts/pack-source.py", "docs/releasing.md",
                  "Package.swift", "scripts/pack-sdk.sh", "scripts/metal-tool.sh", "docs/sdk.md",
                  "src/commands.h", "src/session.h", "src/metal_archive.h", "tests/pipelines.mtlp-json",
+                 "src/compiled_file.h", "src/whole_program.h",
+                 "examples/mix/main.c", "examples/mix/mix.c", "examples/mix/mix.h",
                  "include/cmetal.h", "include/module.modulemap", "sdk/library.s", "sdk/cmetal.mm",
                  "sdk/CMetal/Compiler.swift", "tests/sdk/client.c", "tests/sdk/check.sh",
                  "tests/sdk/swift/CompilerTests.swift", "examples/sdk/compile.c", "examples/sdk/profile/main.swift",

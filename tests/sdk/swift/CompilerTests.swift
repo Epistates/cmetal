@@ -78,6 +78,28 @@ final class CompilerTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: library).prefix(8), Data("!<arch>\n".utf8))
     }
 
+    func testWholeProgramReport() throws {
+        let session = try compiler()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let caller = dir.appendingPathComponent("caller.c")
+        let helper = dir.appendingPathComponent("helper.c")
+        let output = dir.appendingPathComponent("guest.elf")
+        try Data("unsigned inc(unsigned); unsigned long _start(void) { return inc(41); }".utf8).write(to: caller)
+        try Data("unsigned inc(unsigned x) { return x+1; }".utf8).write(to: helper)
+        for level in ["-O3", "-O2", "-O3"] {
+            let result = try session.run([level, "--batch-size", "1", "--facts", "--emit-elf",
+                                          output.path, caller.path, helper.path])
+            let rows = try result.standardOutput.split(separator: 10).map {
+                try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0)) as? [String: Any])
+            }
+            XCTAssertEqual(rows.compactMap { $0["input"] as? String }, [caller.path, helper.path])
+            XCTAssertEqual(rows.compactMap { $0["cross_file_inlines"] as? Int }, [level == "-O3" ? 1 : 0, 0])
+            XCTAssertEqual(try Data(contentsOf: output).prefix(4), Data([0x7f, 0x45, 0x4c, 0x46]))
+        }
+    }
+
     func testFailureAndRecovery() throws {
         let session = try compiler()
         XCTAssertThrowsError(try session.compile("int x = ;", filename: "broken.c")) { error in

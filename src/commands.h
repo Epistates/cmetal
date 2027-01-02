@@ -3,10 +3,11 @@
 #include "session.h"
 #include "version.h"
 #include "dependencies.h"
+#include "whole_program.h"
 
 namespace mc {
 inline void usage(FILE *out) {
-    std::fputs("usage: cmetal [--cpu | --verify] [--profile | --stats] [--batch-size N] [-O0 | -O1 | -O2] [-c | -E] [-o path] file.c [object.o | library.a] ...\n"
+    std::fputs("usage: cmetal [--cpu | --verify] [--profile | --stats] [--batch-size N] [-O0 | -O1 | -O2 | -O3] [-c | -E] [-o path] file.c [object.o | library.a] ...\n"
               "       cmetal [--cpu | --verify] --worker\n"
               "       cmetal [--cpu | --verify] [--stats] --build command [arg ...]\n"
               "       cmetal --metal-arch\n"
@@ -38,9 +39,10 @@ inline void usage(FILE *out) {
               "  -O0         disable local arm64 optimizations\n"
               "  -O1         optimize arm64 instructions and inline small private functions (default)\n"
               "  -O2         add integer constant propagation and dead local store elimination\n"
-              "  -fno-inline, -finline  disable or enable inlining at -O1 and -O2\n"
+              "  -O3         optimize loop layout and inline across C sources when linking an executable\n"
+              "  -fno-inline, -finline  disable or enable inlining at -O1 and above\n"
               "  -fno-optimize-sibling-calls, -foptimize-sibling-calls  control arm64 tail calls\n"
-              "  -fno-jump-tables, -fjump-tables  control dense switch tables at -O1 and -O2\n"
+              "  -fno-jump-tables, -fjump-tables  control dense switch tables at -O1 and above\n"
               "  -std=c99, -std=c11, -std=c17, -std=c23  C version (default c99, supported subsets)\n"
               "  -std=gnu99, -std=gnu11, -std=gnu17, -std=gnu23  also enable GNU extensions\n"
               "  -fsigned-char, -funsigned-char  select plain char representation (default signed)\n"
@@ -91,6 +93,27 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
     Compiler &compiler = session.compiler, &reference = session.reference;
     compiler.beginRequest(opts.code, opts.profile || opts.stats ? err : nullptr, opts.profile);
     reference.beginRequest(opts.code, nullptr);
+    WholeProgram program(opts.code.wholeProgram && inputs.size() > 1 ? inputs.size() : 0);
+    auto save = [&](size_t slot, const Product &product, const Product *expected) {
+        if (collectObjects && *collectObjects) {
+            auto name = objects[slot].string();
+            if (compiler.appendMember(name, product, opts.mergeObjects())) {
+                if (expected && !reference.appendMember(name, *expected, opts.mergeObjects()))
+                    throw VerificationFailure("object collection size mismatch");
+                return;
+            }
+            if (opts.metalLink)
+                throw std::runtime_error("inputs exceed Metal linker capacity");
+            // Fall back to the existing file-list path for
+            // inputs too large for a single device buffer.
+            *collectObjects = false;
+            for (auto &member : objects) member = files.member(member);
+            for (size_t m = 0; m < slot; ++m)
+                writeOutput(objects[m], compiler.memberBytes(m));
+        }
+        if (memory) memory->object.assign(product.bytes);
+        else writeOutput(objects[slot], product.bytes);
+    };
     std::vector<std::string> sources;
     sources.reserve(opts.batchSize);
     size_t first = 0, bytes = 0;
@@ -182,30 +205,16 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
                                     return false;
                                 }
                                 if (j + 1 != opts.repeat) continue;
-                                if (opts.facts) {
-                                    auto row = compiler.functionFacts(uint(k - base), inputs[slot], code[k].text);
-                                    if (opts.verify && row != reference.functionFacts(0, inputs[slot], code[k].text))
-                                        throw VerificationFailure("Metal/CPU facts mismatch for " + inputs[slot].string());
+                                std::string row;
+                                if (opts.facts)
+                                    row = functionFacts(session, opts.verify, uint(k - base), inputs[slot], code[k].text);
+                                const Product *check = opts.verify ? &expected.front() : nullptr;
+                                if (program.active())
+                                    program.remember(slot, session, uint(k - base), code[k].text, product, check, std::move(row));
+                                else {
                                     text += row;
+                                    save(slot, product, check);
                                 }
-                                if (collectObjects && *collectObjects) {
-                                    auto name = objects[slot].string();
-                                    if (compiler.appendMember(name, product, opts.mergeObjects())) {
-                                        if (opts.verify && !reference.appendMember(name, expected.front(), opts.mergeObjects()))
-                                            throw VerificationFailure("object collection size mismatch");
-                                        continue;
-                                    }
-                                    if (opts.metalLink)
-                                        throw std::runtime_error("inputs exceed Metal linker capacity");
-                                    // Fall back to the existing file-list path for
-                                    // inputs too large for a single device buffer.
-                                    *collectObjects = false;
-                                    for (auto &member : objects) member = files.member(member);
-                                    for (size_t m = 0; m < slot; ++m)
-                                        writeOutput(objects[m], compiler.memberBytes(m));
-                                }
-                                if (memory) memory->object.assign(product.bytes);
-                                else writeOutput(objects[slot], product.bytes);
                             }
                         }
                     }
@@ -234,6 +243,7 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
         if (sources.size() == opts.batchSize && !flush()) return false;
     }
     if (!sources.empty() && !flush()) return false;
+    if (program.active()) program.finish(opts, session, err, text, save);
     return true;
 }
 

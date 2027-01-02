@@ -1,5 +1,13 @@
 # CMetal changelog
 
+## Unreleased
+
+- Add [`-O3`](docs/guide.md#inline-across-source-files) with loop rotation, another pass over constants after inlining and cross-file inlining for executables built from C sources. `-O1` remains the default.
+- Add [`--facts`](docs/guide.md#inspect-function-output) to report function sizes, optimization counts and direct branch targets as JSON Lines in the CLI, worker and SDK.
+- Fix argument reuse in expanded inline calls when a parameter appears again after a binary operation.
+- Parallelize more of declaration indexing and object layout on Metal. Add SIMD scanning and work sharing on the CPU, including large individual files. Use `CMETAL_CPU_JOBS` to limit CPU workers.
+- Extend checks for mixed compiler builds, custom sections, freestanding guests and host applications with both external and embedded Metal libraries.
+
 ## 0.2.0-rc.1
 
 First public source prerelease of [epistates/cmetal](https://github.com/epistates/cmetal). The earlier **MetalC** name appears in local development history.

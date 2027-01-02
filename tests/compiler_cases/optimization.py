@@ -93,7 +93,7 @@ inline int local_only(int x) { return x - 1; }
 """)
     c = source("facts-empty.c", "int count = 3;")
     files = [a, b, c]
-    for level in (0, 1, 2):
+    for level in (0, 1, 2, 3):
         flags = [f"-O{level}", "-c", *files]
         baseline = run(*CC, *flags)
         assert not baseline.stdout
@@ -110,7 +110,7 @@ inline int local_only(int x) { return x - 1; }
         assert list(first) == ["plus", "unused", "sum", "folded"], first
         assert first["sum"]["status"] == "emitted"
         assert first["unused"]["status"] == ("discarded" if level else "emitted"), first
-        assert (first["folded"]["constant_folds"] > 0) == (level == 2), first
+        assert (first["folded"]["constant_folds"] > 0) == (level >= 2), first
         assert rows[0]["inlined_calls"] == int(level > 0), rows
         targets = [branch["target"] for branch in first["sum"]["direct_branches"]]
         assert targets == ([] if level else ["_plus"]), targets
@@ -160,6 +160,505 @@ double _Complex product(double _Complex a, double _Complex b) { return a * b; }
     assert not error.stdout and "unknown variable" in error.stderr, error
     assert [p.with_suffix(".o").read_bytes() for p in files] == objects
     print("ok   deterministic function facts, optimization counts and failure isolation")
+
+
+def whole_program():
+    # Reorder inputs and force caller and provider into different batches.
+    # The second pass must use the exact preprocessed bytes of the caller.
+    source("program.h", """
+int plus(int);
+unsigned mix(unsigned, unsigned);
+int fixed(int);
+int weak_value(int);
+int labeled(int) __asm__("_actual");
+int observed(int);
+""")
+    provider = source("leaves.c", """
+#include "program.h"
+#define N 7
+static int local(int x) { return x + N; }
+int plus(int x) { return x + N; }
+unsigned mix(unsigned x, unsigned y) { return (x ^ y) * 33u; }
+__attribute__((noinline, section("__TEXT,__hot"))) int fixed(int x) { return x * 2; }
+__attribute__((weak)) int weak_value(int x) { return x + 4; }
+int labeled(int x) { return x - 3; }
+int observed(int x) { return local(x); }
+""")
+    caller = source("program.c", r"""
+#include <stdio.h>
+#include "program.h"
+#define N 11
+static int local(int x) { return x - N; }
+int (*address)(int) = plus;
+__attribute__((section("__TEXT,__hot"))) int main(void) {
+    unsigned x = 1;
+    int v = 4;
+    for (int j=0; j<17; ++j) x=mix(x, j);
+    int a = plus(v++);
+    printf("%u %d %d %d %d %d %d %d %d\n", x, a, v, address(v),
+           local(v), fixed(v), weak_value(v), labeled(v), observed(v));
+    return 0;
+}
+""")
+    files = [caller, provider]
+    run(*CLANG, *files, "-o", "oracle")
+    expected = run("./oracle").stdout
+
+    def compile_program(flags, inputs=files):
+        result = run(*CC, "-O3", "--stats", "--facts", *flags, *inputs, "-o", "program")
+        assert run("./program").stdout == expected
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        assert [r["input"] for r in rows] == [str(p) for p in inputs if p.suffix == ".c"]
+        return {r["input"]: r for r in rows}, result.stderr
+
+    reference = None
+    for flags, inputs in [([], files), (["--batch-size", "1", "--repeat", "2"], files[::-1]),
+                          (["-fuse-ld=metal", "-MMD"], files)]:
+        rows, stats = compile_program(flags, inputs)
+        if reference is not None:
+            assert rows == reference, rows
+        reference = rows
+        client = rows[str(caller)]
+        assert client["cross_file_inlines"] == 3 and client["inlined_calls"] >= 3, client
+        # Include named code sections in both a recompiled and a retained file.
+        size = sum(f.get("code_bytes", 0) for row in rows.values() for f in row["functions"])
+        assert f"1 recompiled, 1 changed, 3 cross-file inlines, {size} final code bytes" in stats, stats
+        main = next(f for f in client["functions"] if f["name"] == "main")
+        targets = {b["target"] for b in main["direct_branches"]}
+        assert not targets.intersection({"_plus", "_mix", "_observed"}), targets
+        assert {"_fixed", "_weak_value", "_actual"} <= targets, targets
+        assert any(f.get("symbol") == "_plus" for f in rows[str(provider)]["functions"])
+        assert "_plus" in run("nm", "program").stdout
+    assert "program.h" in caller.with_suffix(".d").read_text()
+    for flags in (["-O2"], ["-g"], ["-fno-inline"]):
+        rows, stats = compile_program(flags)
+        assert not any(r["cross_file_inlines"] for r in rows.values()) and "whole program" not in stats
+    for flags in (["-c"], ["--emit-archive", "program.a"], ["-r", "-o", "merged.o"],
+                  ["-dynamiclib", "-o", "program.dylib"]):
+        result = run(*CC, "-O3", "--facts", *flags, *files)
+        assert all(json.loads(line)["cross_file_inlines"] == 0 for line in result.stdout.splitlines())
+    rows, stats = compile_program([], [caller, provider.with_suffix(".o")])
+    assert not rows[str(caller)]["cross_file_inlines"] and "whole program" not in stats
+
+    # A declaration alone cannot authorize substitution by spelling.
+    # An incompatible signature is tested at link time only.
+    mismatch = source("mismatched.c", "unsigned plus(unsigned); int main(void){return plus(4);}")
+    result = run(*CC, "-O3", "--facts", provider, mismatch, "-o", "mismatch")
+    assert all(json.loads(line)["cross_file_inlines"] == 0 for line in result.stdout.splitlines())
+    stale = Path("program").read_bytes()
+    broken = source("invalid-leaf.c", "int f(void){return nowhere;}")
+    error = run(*CC, "-O3", "--facts", "--batch-size", "1", *files, broken, "-o", "program", fails=True)
+    assert not error.stdout and "unknown variable" in error.stderr
+    assert Path("program").read_bytes() == stale
+    assert compile_program([])[0] == reference
+    print("ok   cross-file inlining, names, signatures, side effects, linkage and failed build isolation")
+
+
+def optimized_loops():
+    unit = source("loop-layout.c", r"""
+#include <stdio.h>
+static unsigned step(unsigned x, unsigned k) { return (x ^ k) * 33u; }
+unsigned straight(unsigned x, unsigned n) {
+    for (unsigned i=0; i<n; i++) x=step(x,i);
+    return x;
+}
+unsigned repeat(unsigned x, unsigned n) {
+    while (n) x=step(x,--n);
+    return x;
+}
+unsigned adjacent(int n) {
+    unsigned x=13;
+    int a=n, b=n, c=n;
+    while (a-->0);
+    while (b-->0) while (c-->0) {
+        if (c==3) continue;
+        if (c==5) break;
+        x=step(x,c);
+    }
+    while (n>0) for (int i=0; i<4; i++) {
+        x=step(x,n);
+        if (i==3) --n;
+    }
+    while (0) return 99;
+    return x;
+}
+unsigned walk(int n) {
+    unsigned x=37;
+    int i=0, j=0, steps=0;
+    if (n==3) goto middle;
+    for (; i<n; ++i, ++steps) {
+        if (i==0) continue;
+        middle:
+        for (j=1; j<=i; ++j) {
+            if (j%7==0) continue;
+            switch ((i+j)%8) {
+                case 0: x+=3; continue;
+                case 1: x=step(x,j); break;
+                case 2: x=x*3+1;
+                case 3: x^=i; break;
+                case 4: ++x; break;
+                case 5: x-=j; break;
+                case 6: if (i>12) goto done; break;
+                default: x=7;
+            }
+            if (j==11) break;
+        }
+        for (j=0; j<2; ++j) for (int k=0; k<3; k++) x=step(x,j+k);
+    }
+    done:
+    for (;;){ if (i--<=0) break; x=step(x,i); }
+    for (; j<31; ++j);
+    for (int k=0; k<n;) { x+=k++; }
+    return x+steps+j;
+}
+int clauses(int n) {
+    int x=0;
+    for (int i=0; ({ int b=0; for (int j=0; j<n; ++j) b++; i<b; });
+         ({ for (int j=0; j<2; ++j) x+=j; ++i; })) {
+        if (i%3) continue;
+        int a[i+1];
+        a[i]=i*5;
+        x+=a[i];
+    }
+    return x;
+}
+int label(int n) {
+    void *p = &&add;
+    int x=0;
+    for (int i=0; i<n; ++i) {
+        if (i==5) goto *p;
+        x+=i;
+        add: x++;
+    }
+    return x;
+}
+int main(void) {
+    for (int i=0; i<64; ++i)
+        printf("%u %u %u %u %d %d\n", straight(43,i), repeat(97,i), adjacent(i), walk(i), clauses(i), label(i));
+    return 0;
+}
+""")
+    run(*CLANG, "-std=gnu99", unit, "-o", "loops-oracle")
+    expected = run("./loops-oracle").stdout
+    for flags in ([], ["-fno-jump-tables"], ["-fno-inline"], ["-g"]):
+        run(*CC, "-std=gnu99", "-O3", *flags, unit, "-o", "loops")
+        assert run("./loops", timeout=10).stdout == expected, flags
+        if not flags:
+            asm = run("otool", "-tvV", "loops").stdout
+            for name, end in [("straight", "repeat"), ("repeat", "adjacent")]:
+                body = asm.split(f"_{name}:\n")[1].split(f"_{end}:")[0]
+                assert len(re.findall(r"\sb\s", body)) <= 1 and "_step" not in body, body
+                assert re.search(r"\b(b\.\w+|cbnz|cbz)\s", body), body
+    print("ok   optimized loop layout, nested clauses, continues, switch tables, VLAs and goto targets")
+
+
+def scaled_products():
+    # All shifted-add and shifted-subtract factors, including a high bit
+    # that makes both encodings equivalent under unsigned wraparound.
+    funcs, calls = [], []
+    for bits, typ, suffix in [(32, "unsigned", "u"), (64, "unsigned long", "ul")]:
+        mask = (1 << bits) - 1
+        for power in range(1, bits):
+            for op, sign in (("add", 1), ("sub", -1)):
+                factor = (1 + sign * (1 << power)) & mask
+                name = f"{op}{bits}_{power}"
+                funcs.append(f"{typ} {name}({typ} x){{return x * {hex(factor)}{suffix};}}")
+                calls.append(f'printf("%lu\\n", (unsigned long){name}(v));')
+    code = source("scaled.c", "\n".join(funcs))
+    # Use a Clang caller to check the standalone functions, then compile
+    # both translation units together and check every expanded sequence.
+    harness = source("check-scaled.c", """
+#include <stdio.h>
+""" + "\n".join(f.split("{")[0] + ";" for f in funcs) + """
+int main(void){
+    unsigned long v=0;
+    for (int i=0; i<41; ++i) {
+""" + "\n".join(calls) + """
+        v = v * 6364136223846793005ul + 1442695040888963407ul;
+    }
+    return 0;
+}
+""")
+    run(*CLANG, "-c", harness)
+    run(*CLANG, "check-scaled.o", code, "-o", "products-oracle")
+    expected = run("./products-oracle").stdout
+    run(*CC, "-O1", "-c", code)
+    listing = run("otool", "-tv", "scaled.o").stdout
+    instructions = re.findall(r"^[0-9a-f]{16}\s+(\w+)", listing, re.MULTILINE)
+    assert len(instructions) == 2 * len(funcs) and set(instructions) == {"add", "sub", "ret"}, listing
+    run(*CLANG, "check-scaled.o", "scaled.o", "-o", "products")
+    assert run("./products").stdout == expected
+    result = run(*CC, "--facts", "-O3", harness, code, "-o", "products")
+    assert json.loads(result.stdout.splitlines()[0])["cross_file_inlines"] == len(funcs)
+    assert run("./products").stdout == expected
+    print(f"ok   {len(funcs)} shifted products and {41 * len(funcs):,} results match Clang")
+
+
+def program_batches():
+    # Cross the default group boundary with independent caller snapshots.
+    # The same symbol name appears at a different index in each caller.
+    common = source("adjust.c", "unsigned adjust(unsigned n){return n*5u+1u;}\n")
+    clients, prototypes, calls = [], [], []
+    for i in range(67):
+        name = f"value_{i}"
+        prefix = "".join(f"int unused{j}(void);\n" for j in range(i % 13))
+        clients.append(source(name + ".c", prefix + f"""
+#define K {i}u
+unsigned adjust(unsigned);
+unsigned {name}(unsigned n) {{ return K ^ adjust(n+K); }}
+"""))
+        prototypes.append(f"unsigned {name}(unsigned);")
+        calls.append(f"v+={name}(43);")
+    main = source("gather.c", "#include <stdio.h>\n" + "\n".join(prototypes)
+                  + "\nint main(void) { unsigned v=0;\n" + "\n".join(calls)
+                  + '\nprintf("%u\\n",v);return 0;}\n')
+    expected = sum(i ^ ((43+i)*5+1) for i in range(len(clients)))
+    files = [*clients, main, common]
+    results = []
+    for size in (17, 128):
+        result = run(*CC, "--batch-size", str(size), "--repeat", "2", "--facts", "-O3", "-fuse-ld=metal",
+                     *files, "-o", "gather")
+        assert run("./gather").stdout == f"{expected}\n"
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        assert [r["input"] for r in rows] == list(map(str, files))
+        assert [r["cross_file_inlines"] for r in rows] == [1]*len(clients)+[0, 0]
+        results.append(rows)
+    assert results[0] == results[1]
+
+    guest = source("guest.c", """
+unsigned adjust(unsigned);
+unsigned long _start(unsigned long id, unsigned long count) { return adjust(id)+count; }
+""")
+    result = run(*CC, "-O3", "--facts", "--emit-elf", "guest.elf", guest, common)
+    assert json.loads(result.stdout.splitlines()[0])["cross_file_inlines"] == 1
+    assert Path("guest.elf").read_bytes().startswith(b"\x7fELF")
+    print("ok   67 recompiled callers across batch boundaries and a freestanding ELF image")
+
+
+def folded_calls():
+    # One helper only becomes a leaf after a private call is eliminated.
+    # Its result should flow into another import, then into the branch.
+    leaf = source("fold-leaf.c", """
+unsigned scale(unsigned x) { return x*33u + 7u; }
+static unsigned plus(unsigned x) { return x+1; }
+unsigned inc(unsigned x) { return plus(x); }
+int check(int x) { return x<0; }
+int pass(int x) { return x; }
+""")
+    app = source("fold-app.c", r"""
+#include <stdio.h>
+unsigned scale(unsigned);
+unsigned inc(unsigned);
+int check(int);
+int pass(int);
+static volatile int calls;
+int tick(void) { ++calls; return -3; }
+unsigned magic(void) { return scale(inc(4)); }
+int folded(void) { if (check(7)) return tick(); return 10; }
+int main(void) {
+    int live = check(pass(tick()));
+    unsigned r = magic();
+    int s = folded();
+    printf("%u %d %d %d\n", r, s, live, calls);
+    return 0;
+}
+""")
+    for flags in ([], ["-fuse-ld=metal", "--batch-size", "1", "--repeat", "2"]):
+        result = run(*CC, "-O3", "--facts", *flags, leaf, app, "-o", "fold-app")
+        assert run("./fold-app").stdout == "172 10 1 1\n"
+        row = json.loads(result.stdout.splitlines()[1])
+        assert row["cross_file_inlines"] == 5, row
+        functions = {f["name"]: f for f in row["functions"]}
+        for name in ["magic", "folded"]:
+            f = functions[name]
+            assert f["constant_folds"] and not f["calls"] and f["code_bytes"] == 8, f
+        assert any(b["target"] == "_tick" for b in functions["main"]["direct_branches"])
+    print("ok   constants across nested calls, dead branches and live side effects")
+
+
+def forwarding_chains():
+    # The forwarding bodies remain single tail branches. Resolve the
+    # terminal leaf into main, even across reordered batches and a chain
+    # including the caller's file. Cycles never supply a leaf.
+    caller = source("chain.c", r"""
+#include <stdio.h>
+unsigned second(unsigned, unsigned);
+unsigned first(unsigned x, unsigned y) { return second(x,y); }
+unsigned twice(unsigned x) { return second(x,2) + second(x,3); }
+unsigned cycle1(unsigned);
+unsigned (*keep)(unsigned, unsigned) = first;
+unsigned maybe(unsigned v) { return v ? cycle1(v) : 0; }
+int main(void) {
+    for (unsigned i=0; i<30; ++i)
+        printf("%u %u %u %u %u\n", first(i,7), keep(i,4), maybe(0), second(i,5), twice(i));
+    return 0;
+}
+""")
+    middle = source("middle.c", """
+unsigned last(unsigned, unsigned);
+unsigned second(unsigned x,unsigned y) { return last(x,y); }
+unsigned cycle2(unsigned);
+unsigned cycle1(unsigned x) { return cycle2(x); }
+""")
+    leaf = source("leaf.c", """
+unsigned last(unsigned x,unsigned y) { return (x^y)*33u; }
+unsigned cycle1(unsigned);
+unsigned cycle2(unsigned x) { return cycle1(x); }
+""")
+    files = [caller, middle, leaf]
+    run(*CLANG, *files, "-o", "chain-oracle")
+    expected = run("./chain-oracle").stdout
+    for flags, inputs in [([], files), (["--batch-size", "1", "-fuse-ld=metal"], files[::-1])]:
+        result = run(*CC, "-O3", "--facts", *flags, *inputs, "-o", "chain")
+        assert run("./chain").stdout == expected
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        # Two ordinary callers share the same import. The third caller
+        # is first(), whose one-instruction tail jump must remain intact.
+        assert sum(row["cross_file_inlines"] for row in rows) == 4, rows
+        functions = {f["name"]: f for row in rows for f in row["functions"]}
+        for name, target in [("first", "second"), ("second", "last"), ("cycle1", "cycle2"), ("cycle2", "cycle1")]:
+            f = functions[name]
+            assert f["code_bytes"] == 4 and f["tail_calls"] == 1, f
+            assert f["direct_branches"][0]["target"] == "_" + target, f
+        for name in ["main", "twice"]:
+            targets = {b["target"] for b in functions[name]["direct_branches"]}
+            assert not targets.intersection({"_first", "_second"}), targets
+        assert "_cycle1" in {b["target"] for b in functions["maybe"]["direct_branches"]}
+    print("ok   transitive inlining through tail branches, preserved addresses and cycle rejection")
+
+
+def scalar_leaves():
+    source("leaf-types.h", """
+int read_at(const int *, unsigned);
+double scale(double, double);
+float convert(float);
+int folded(int);
+signed char narrow(unsigned long);
+int touch(volatile int *);
+int sum5(int,int,int,int,int);
+""")
+    provider = source("leaf-types.c", """
+#include "leaf-types.h"
+int read_at(const int *p, unsigned i) { return p[i]; }
+double scale(double x, double y) { return x*y+1.0; }
+float convert(float x) { return x-2.5f; }
+int folded(int x) { int k = 3 + 4; return x+k; }
+signed char narrow(unsigned long x) { return (signed char)x; }
+int touch(volatile int *p) { return *p; }
+int sum5(int a,int b,int c,int d,int e) { return a+b+c+d+e; }
+""")
+    caller = source("scalar-client.c", r"""
+#include <stdio.h>
+#include "leaf-types.h"
+int main(void) {
+    int v[4] = {2,-7,9,31};
+    volatile int z=9;
+    for (int i=0; i<150; ++i) {
+        z += 1;
+        printf("%d %g %g %d %d %d %d\n", read_at(v,i%4), scale(i*0.25,0.75),
+               convert(i*0.125f), folded(i), narrow(5*i), touch(&z), sum5(i,7,1,2,3));
+    }
+    return 0;
+}
+""")
+    run(*CLANG, provider, caller, "-o", "scalar-oracle")
+    expected = run("./scalar-oracle").stdout
+    for flag in ("-fuse-ld=metal", "-fno-optimize-sibling-calls"):
+        result = run(*CC, "-O3", "--facts", flag, caller, provider, "-o", "scalar")
+        assert run("./scalar").stdout == expected
+        client = json.loads(result.stdout.splitlines()[0])
+        targets = {b["target"] for b in client["functions"][0]["direct_branches"]}
+        assert {"_touch", "_sum5"} <= targets and client["cross_file_inlines"] == 5, client
+    print("ok   cross-file pointer, real, narrow and folded values, volatile reads and arity limits")
+
+
+def reused_arguments():
+    # A later reference can read the right operand after its first
+    # consumer. An expanded leaf must preserve the original argument,
+    # even if the first consumer bypasses its virtual slot entirely.
+    leaf = source("reuse-leaf.c", """
+int twice(int x,int y){return x+y+y;}
+double cancel(double x,double y){return x-y+y;}
+""")
+    app = source("reuse-app.c", r"""
+#include <stdio.h>
+int twice(int,int);
+double cancel(double,double);
+static int add(int x,int y){return x+y+y;}
+static double more(double x,double y){return x+y+y;}
+int local(int a,int b){return add(a,b);}
+int imported(int a,int b){return twice(a,b);}
+double weighted(double x,double a,double b){return more(x,a*b);}
+double mixed(double x,int y){return more(x,y);}
+double unchanged(double x,double a,double b){return cancel(x,a*b);}
+int main(void){
+    for(int i=-25;i<46;++i){
+        int x=3*i+2, y=5-i;
+        printf("%d %d %a %a %a\n",local(x,y),imported(x,y),weighted(x,y,0.25),
+               mixed(x,y),unchanged(x,y,4.0));
+    }
+    return 0;
+}
+""")
+    run(*CLANG, "-ffp-contract=off", app, leaf, "-o", "reuse-ref")
+    expected = run("./reuse-ref").stdout
+    for level in (1, 2, 3):
+        result = run(*CC, f"-O{level}", "--facts", "--batch-size", "1", app, leaf, "-o", "reuse")
+        assert run("./reuse").stdout == expected
+        info = json.loads(result.stdout.splitlines()[0])
+        assert info["cross_file_inlines"] == (2 if level == 3 else 0), info
+        assert info["inlined_calls"] >= 3, info
+    print("ok   repeated integer and floating arguments, products, conversions and cross-file calls")
+
+
+def loop_matrix():
+    # Vary both ends of the loop independently. Include joins on the
+    # first and last operations of a clause, zero trips and empty bodies.
+    tests = ["i<n", "n-i && i<n", "i<n && (v%7 || i<2)", "i<n ? i%5!=4 : 0",
+             "i<n || i<2", "(v+=3, i<n)", "(double)i+0.25<n", "(long)i-(long)n<0",
+             "(unsigned long)(i<n)<<52", "i<n && (i==0 || v&1)"]
+    steps = ["++i", "i+=2", "(i&1)?(i+=2):++i", "v=next(v,i), ++i"]
+    bodies = [";", """{
+        if ((i&7)==1) continue;
+        v=next(v,i);
+        if ((v&7)==5 && i>8) break;
+    }""", """{
+        for (unsigned j=0; j<i; ++j) if (j%3) v=next(v,j);
+        v ^= i;
+    }"""]
+    functions, calls = [], []
+    for test in tests:
+        for step in steps:
+            for body in bodies:
+                name = f"loop_{len(calls)}"
+                functions.append(f"""
+unsigned {name}(unsigned v, unsigned n) {{
+    unsigned i=0;
+    for (; {test}; {step}) {body}
+    i=0;
+    while ({test}) {{ {step}; {body} }}
+    for (unsigned j=0; j<n%5; ++j) v=next(v,i+j);
+    return v ^ i;
+}}
+""")
+                calls.append(f'printf("%u\\n", {name}(n*123456789u,n));')
+    kernel = source("loop-matrix.c", "unsigned next(unsigned,unsigned);\n" + "\n".join(functions))
+    driver = source("loop-driver.c", "#include <stdio.h>\n" + "\n".join(f.split("{")[0] + ";" for f in functions) + """
+unsigned next(unsigned x,unsigned k){return (x^k)*33u;}
+int main(void) {
+    for (unsigned n=0; n<33; ++n) {
+""" + "\n".join(calls) + """
+    }
+    return 0;
+}
+""")
+    run(*CLANG, driver, kernel, "-o", "matrix-oracle")
+    expected = run("./matrix-oracle").stdout
+    for flags in ([], ["-fno-inline"]):
+        run(*CC, "-O3", *flags, kernel, driver, "-o", "loop-matrix")
+        result = run("./loop-matrix", timeout=10).stdout
+        assert result == expected, flags
+    print(f"ok   {len(calls) * 33:,} loop results for short circuits, wide tests and final step joins")
 
 
 def value_optimization():
@@ -295,16 +794,16 @@ join:
     run(*CLANG, unit, "fold-main.o", "-o", "oracle")
     expected = run("./oracle").stdout.splitlines()
     assert len(expected) == count*trials
-    for level in ("-O1", "-O2"):
+    for level in ("-O1", "-O2", "-O3"):
         result = run(*CC, level, "--stats", "-c", unit)
-        if level == "-O2":
+        if level in ("-O2", "-O3"):
             assert int(re.search(r"(\d+) constant folds", result.stderr)[1]) > 10*count
         run(*CLANG, "fold.o", "fold-main.o", "-o", "check")
         actual = run("./check").stdout.splitlines()
         assert len(actual) == len(expected)
         for row,(a,b) in enumerate(zip(expected,actual)):
             assert a==b,(row//count,source_text[row%count+1],a,b)
-    print(f"ok   -O2 integer expressions, {count*trials} shuffled branch, loop, goto and switch results")
+    print(f"ok   -O2 and -O3 integer expressions, {count*trials} shuffled branch, loop, goto and switch results")
 
 
 def optimized_conditions():

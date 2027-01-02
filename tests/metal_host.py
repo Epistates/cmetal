@@ -78,7 +78,7 @@ def check(folder, mode):
         f.truncate(16777217)
     device = None
     compilers = [("clang", ["xcrun", "clang", "-arch", "arm64", "-O2", "-Wall", "-Wextra", "-Werror"])]
-    for opt in ("-O0", "-O1", "-O2"):
+    for opt in ("-O0", "-O1", "-O2", "-O3"):
         compilers.append((f"{opt} Apple linker", [cc, mode, opt]))
         compilers.append((f"{opt} Metal linker", [cc, mode, opt, "-fuse-ld=metal"]))
     for label, compiler in compilers:

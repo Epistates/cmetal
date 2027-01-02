@@ -11,7 +11,6 @@
 #define GRID
 #endif
 #include "arm64.h"
-#include "values.h"
 #include "index.h"
 #include "macho.h"
 #include "preprocess.h"
@@ -277,23 +276,19 @@ ENTRY void scheduleSymbols(DEV File *files ARG(0), DEV uint *owners ARG(1),
 #endif
 
 // Both paths construct the same live reference list before the
-// per-file reachability walk. The optional pass runs first at -O2.
+// per-file reachability walk. The optional passes run first at -O2 and above.
 inline void finishParse(DEV const File &f, DEV const Symbol &sym, DEV Op *ir,
                         DEV Body &parsed, DEV uint *code, bool simplify) {
     if (!sym.begin || sym.inlineOnly || parsed.diag.error) return;
     Body body = parsed;
     DEV uint *work = code + sym.codeBase;
     DEV Op *ops = ir + sym.irBase;
-    if (simplify) simplifyValues(ops, body, sym, work);
-    pruneUnreachable(ops, body, work);
-    if (simplify && simplifyJumps(ops, body.ops)) {
-        // Only a changed graph warrants another local pass. Rebuild
-        // the reference list in the same slice before the file walk.
-        simplifyValues(ops, body, sym, work);
-        pruneUnreachable(ops, body, work);
-    }
-    if (f.optimize && sym.local && !body.references)
-        work[0] = f.inlineLeaves ? prepareLeaf(sym, body, ops) : 0;
+    if (f.optimize >= 3 && !f.unit.debugBudget && !(sym.attrs.flags & AssemblyBody))
+        layoutLoops(ops, body.ops, work);
+    if (simplify) simplifyBody(ops, body, sym, work);
+    else pruneUnreachable(ops, body, work);
+    if (f.optimize && f.inlineLeaves && (sym.local || f.unit.wholeProgram) && !body.references)
+        body.leaf = prepareLeaf(sym, body, ops, f.optimize >= 3 && !f.unit.debugBudget);
     parsed = body;
 }
 
@@ -350,7 +345,7 @@ ENTRY void markDefinitions(DEV File *files ARG(0), DEV Symbol *fn ARG(1), DEV Bo
 #ifdef __METAL_VERSION__
     // Without pruning there is no graph walk. Each symbol is independent.
     // On error let the ordered pass choose the first diagnostic, including ties.
-    if (!f.optimize || !f.unit.localCount) {
+    if (!f.optimize || (!f.unit.localCount && !f.unit.wholeProgram)) {
         bool ok = true;
         for (uint id = lane; id < f.unit.symbols; id += width) {
             DEV Body &body = bodies[b.symbol + id];
@@ -377,7 +372,8 @@ ENTRY void lowerBodies(DEV File *files ARG(0), DEV uint *jobs ARG(1),
         if (f.unit.diag.error) continue;
         Offsets b = f.base;
         lowerFunction(fn + b.symbol, bodies + b.symbol, ir + b.ir, w + b.code, r + b.source,
-                      records + file, ticketSymbol(entry), f.optimize, f.siblingCalls != 0);
+                      records + file, ticketSymbol(entry), f.optimize, f.siblingCalls != 0,
+                      f.optimize >= 3 && !f.unit.debugBudget, f.unit.wholeProgram && !f.unit.importCount);
     }
 }
 

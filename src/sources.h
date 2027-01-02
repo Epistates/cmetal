@@ -34,9 +34,12 @@ inline std::string readSource(const fs::path &path) {
     return s;
 }
 
+struct Op;
 struct CompilerInput {
     std::string_view text;
     uint offset = None; // byte offset in the current Metal preprocessing buffer
+    const std::vector<Op> *imports = nullptr;
+    uint importCount = 0;
     size_t size() const { return text.size(); }
 };
 

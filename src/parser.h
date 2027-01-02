@@ -37,7 +37,8 @@ struct Operator {
     uint kind, arg, base;
 };
 // On a loop's closing Jump, slot identifies the first IR index to
-// revisit. A for loop branches to the step, which follows its test.
+// revisit, and pc points to its exit test or None. A for loop jumps
+// to the step, which follows its test in the parser's output.
 enum : uint { LoopBack = 1u << 31 };
 struct Frame {
     // A do body uses branch as the head of its pending continue jumps.
@@ -4193,7 +4194,7 @@ struct Parser {
             }
             if (frame.kind == While || frame.kind == For) {
                 uint first = frame.kind == For ? frame.caseEnd : frame.again;
-                emit(Jump, frame.again, LoopBack | first);
+                emit(Jump, frame.again, LoopBack | first, frame.branch);
             }
             if (frame.kind == Switch) finishSwitch(frame);
             else if (frame.branch != None) patch(frame.branch);

@@ -54,9 +54,11 @@ The same tests place densely packed prototypes at all 128 byte offsets within a 
 
 The layout tests compile the same sources individually and in a batch at `-O0`, `-O2` and `-O1 -g`. They compare the complete objects for 31 through 33, 63 through 65, 257 and 1,025 functions. Cases mix local and exported symbols and vary name lengths. A call, function name literal, data object or weak symbol at the end checks that a late exception still follows the ordinary layout.
 
-The [differential test](../tests/compiler_cases/batches.py) links CMetal's objects at each optimization level to a common Clang harness. It compares 33,858 function results per level with a program compiled entirely by Clang, along with side effects and an eight argument call. It also checks that a repeated build at the default level produces exactly the same object as explicit `-O1`.
+The [differential test](../tests/compiler_cases/batches.py) links CMetal's objects at each optimization level to a common Clang harness. It compares 33,858 function results per level with a program compiled entirely by Clang, along with side effects and an eight argument call. It also checks that a repeated build at the default level produces exactly the same object as explicit `-O1`. It then compiles both the harness and candidates at `-O3` in one request, checks that cross-file inlining took place and compares the complete output with the Clang executable.
 
-The [optimization tests](../tests/compiler_cases/optimization.py) compare [function reports](guide.md#inspect-function-output) against aggregate work counts, saved object bytes and per-file CPU results. They check direct branch offsets and targets against the Mach-O relocation table, including renamed symbols and a complex multiplication helper. They cover all three optimization levels, a Unicode path containing quotes, preprocessing, worker reuse, and a failure in a later batch. The [Swift SDK test](../tests/sdk/swift/CompilerTests.swift) checks that in-memory compilation returns one complete JSON object even with repeated passes.
+The [optimization tests](../tests/compiler_cases/optimization.py) compare [function reports](guide.md#inspect-function-output) against aggregate work counts, saved object bytes and per-file CPU results. They check direct branch offsets and targets against the Mach-O relocation table, including renamed symbols and a complex multiplication helper. They cover all four optimization levels, a Unicode path containing quotes, preprocessing, worker reuse, and a failure in a later batch. The [Swift SDK test](../tests/sdk/swift/CompilerTests.swift) checks that in-memory compilation returns one complete JSON object even with repeated passes. It also switches levels on one resident session and checks the per-file decisions when linking an ELF image.
+
+The `-O3` tests compare 3,960 loop results and 7,708 products against Clang. They cover short-circuit conditions, jumps into loop bodies, case tables, nested statement expressions, variable-length arrays and addressable labels. A 67-caller program varies declaration indices and group size, then compares every reported decision. Other fixtures check forwarding chains, cycles, live side effects, weak symbols, `noinline`, assembler names, address taking, incompatible declarations and recovery after an error. The [boot tests](../tests/boot.py) also link the [mix helper](../examples/mix/mix.c) into a freestanding guest.
 
 The [worker tests](../tests/compiler_cases/batches.py) change a file while preserving its timestamp and size. They also add and remove an optional header checked only with `__has_include` and introduce an earlier match for a real include. The object and dependency file must reflect the current search and stay intact if the new header has an error.
 
@@ -126,7 +128,7 @@ Remove the `-metal` suffix to use the shared CPU passes. The Xcode equivalents a
 
 | Project | What the test checks |
 | --- | --- |
-| [gpucc](../tests/reference.py) | At `-O0`, `-O1` and `-O2`, all 39 C99 checks match Clang with each linker and the unmodified kernel-feature program passes with dead stripping and a strong override of a weak function |
+| [gpucc](../tests/reference.py) | At `-O0` through `-O3`, all 39 C99 checks match Clang with each linker and the unmodified kernel-feature program passes with dead stripping and a strong override of a weak function |
 | [zlib 1.3.1](../tests/zlib_check.py) | All 15 library files plus `example`, `infcover`, `minigzip` and an extra [round-trip test](../tests/zlib_roundtrip.c). Mix Clang and CMetal drivers with individual objects, a combined object and versioned dylibs in twelve builds. Compare 105 exports, gzip output, checksums and 40 compressed streams and decode them independently. Run the upstream parallel Make `teststatic` target through `--build` |
 | [Lua 5.4.7](../tests/lua_check.py) | All 34 C files including `lua.c` and `luac.c`. Compare exports and bytecode for 33 upstream scripts across eight builds including the Metal linker, exchange stripped chunks and run the portable user suite with `_U=true` through both switch and computed-goto interpreters |
 | [Zstandard 1.5.6](../tests/zstd_check.py) | All 32 non-legacy library files and 10 upstream examples. Compare 60 frames across six compression levels, decode upstream fixtures, train and use a dictionary, and run two clients on a shared pool |
@@ -169,6 +171,7 @@ The [larger check](../tests/ffmpeg_full_check.py) starts with the portable libra
 make fetch-ffmpeg
 make test-ffmpeg-full-metal    # or make test-ffmpeg-full for the CPU implementation
 make test-ffmpeg-full-metal FFMPEG_OPT=-O2
+make test-ffmpeg-full-metal FFMPEG_OPT=-O3
 ```
 
 The [test program](../tests/ffmpeg_roundtrip.c) checks registration tables, cropping and flipping, sample-rate conversion and 33 lossless streams from ten encoders. It checks decoded timestamps and pixels against the input, compares container bytes with Clang and exercises each CMetal library linked to the other six Clang libraries.
@@ -177,7 +180,7 @@ The [command-line test](../tests/ffmpeg_cli_check.py) builds both tools with all
 
 To keep the resulting tools, use `make prepare-ffmpeg-full` once, then run all 22 `testFFmpegFull*` tests in the `cmetal` scheme. Run `make check-ffmpeg-full-metal` to link the results, check the programs and print their directory. Each preparation creates a fresh reference build in `build/ffmpeg-full/`. Keep the upstream source tree unchanged between steps. Changes to compiler sources or the test driver require running all 22 groups again.
 
-Use `make prepare-ffmpeg-full FFMPEG_OPT=-O2` to select the higher optimization level for Xcode. The preparation saves the level beside the build plan. Each group sends the level in its worker requests and checks the optimizer counters. Object directories separate CPU and Metal runs at each level. Without a saved setting the default is `-O1`.
+Pass `FFMPEG_OPT=-O2` or `FFMPEG_OPT=-O3` to `make prepare-ffmpeg-full` to select the level for Xcode. The preparation saves the level beside the build plan. Each group sends the level in its worker requests and checks the optimizer counters. Object directories separate CPU and Metal runs at each level. Without a saved setting the default is `-O1`. FFmpeg builds separate objects, so `-O3` exercises loop rotation and local optimization. The [mix example](guide.md#inline-across-source-files) exercises inlining across files.
 
 ### Run gpucc's kernel-feature test
 

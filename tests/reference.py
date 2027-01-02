@@ -21,7 +21,7 @@ def kernel_features(cc, mode, source, work):
     override = work / "override.c"
     override.write_text('#include <stdio.h>\nint weak_func(void){puts("strong");return 111;}\n')
     obj, exe = work / "features.o", work / "features"
-    for opt in ("-O0", "-O1", "-O2"):
+    for opt in ("-O0", "-O1", "-O2", "-O3"):
         subprocess.run([cc, mode, "-std=gnu99", "-funsigned-char", opt, "--repeat", "2",
                         "-c", source, "-o", obj], check=True, timeout=300)
         listing = subprocess.check_output(["xcrun", "nm", "-nm", obj], text=True, timeout=30)
@@ -65,7 +65,7 @@ def main():
         subprocess.run(["xcrun", "clang", "-arch", "arm64", "-std=c99", "-O0",
                         source, "-o", expected], check=True, timeout=60)
         programs = [expected]
-        for opt in ("-O0", "-O1", "-O2"):
+        for opt in ("-O0", "-O1", "-O2", "-O3"):
             for label, options in (("apple", []), ("metal", ["-fuse-ld=metal"])):
                 actual = Path(folder) / (label + opt)
                 subprocess.run([cc, mode, opt, *options, "--repeat", "2", source, "-o", actual],

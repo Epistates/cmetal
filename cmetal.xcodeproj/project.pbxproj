@@ -85,6 +85,7 @@
 		8AD8A7F0FCEE514E191739D7 /* system_headers.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = system_headers.h; sourceTree = "<group>"; };
 		8E618BDE2085B0B8B98AF4B7 /* quote.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = quote.c; sourceTree = "<group>"; };
 		8F842964D1FD41B1A6EED859 /* darwin_headers.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = darwin_headers.h; sourceTree = "<group>"; };
+		8FC3202E37BE683622C59046 /* mix.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = mix.h; sourceTree = "<group>"; };
 		914A1458F98A66EBFEB4DA90 /* sort.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = sort.c; sourceTree = "<group>"; };
 		96D3777F3EDF47DF4F691237 /* integer_headers.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = integer_headers.h; sourceTree = "<group>"; };
 		96E98F453084C0D237438A30 /* lexer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lexer.h; sourceTree = "<group>"; };
@@ -102,6 +103,7 @@
 		B23AFA3915829F26A264B964 /* version.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = version.h; sourceTree = "<group>"; };
 		B44436A1FF2F2D2BD3AF431C /* releasing.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = releasing.md; sourceTree = "<group>"; };
 		B6AAB83BD24105C33C2CA8FC /* ports.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = ports.c; sourceTree = "<group>"; };
+		B6EEB6827B6A6447E940C472 /* main.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = main.c; sourceTree = "<group>"; };
 		B70A5AADF357B71B8DF07A9A /* options.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = options.h; sourceTree = "<group>"; };
 		BB656947ED788379135ABE0D /* index.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = index.h; sourceTree = "<group>"; };
 		BC0323BDFA052F571E182135 /* CHANGELOG.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = CHANGELOG.md; sourceTree = "<group>"; };
@@ -115,8 +117,10 @@
 		D032705131CBA4FAE04F193D /* driver.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = driver.h; sourceTree = "<group>"; };
 		D1FEE85673A51622B30B655E /* line_numbers.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = line_numbers.c; sourceTree = "<group>"; };
 		D27A17B9EF0A129AEDA021F0 /* architecture.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = architecture.md; sourceTree = "<group>"; };
+		D4ACF2FEC291A98B845867C2 /* compiled_file.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = compiled_file.h; sourceTree = "<group>"; };
 		D683AA8DC3902EC073821E2E /* summary.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = summary.c; sourceTree = "<group>"; };
 		D992EE557D1361A3AA1A6811 /* neon_headers.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = neon_headers.h; sourceTree = "<group>"; };
+		D99BCCDEF5458FAD1981EBA8 /* mix.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = mix.c; sourceTree = "<group>"; };
 		DB05776008D76DCA271104B5 /* types.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = types.h; sourceTree = "<group>"; };
 		DCCD9715BA1015AE2B86FBBE /* source_index.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = source_index.h; sourceTree = "<group>"; };
 		DD440CDD0CB51CB1E94258C1 /* dependencies.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = dependencies.h; sourceTree = "<group>"; };
@@ -126,6 +130,7 @@
 		E95CE9CF1B867897C178054A /* prime.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = prime.h; sourceTree = "<group>"; };
 		EEDE8803D476BBD7443B1DA1 /* pack-source.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "pack-source.py"; sourceTree = "<group>"; };
 		F01E871C3FE0C5DC13418EC1 /* preprocess.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = preprocess.h; sourceTree = "<group>"; };
+		F48089492713CDD62A74832E /* whole_program.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = whole_program.h; sourceTree = "<group>"; };
 		F4C27DF0B9F5A35BB78B5BF9 /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
 		F7F07DDDADE810F9D69264D3 /* tally.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = tally.c; sourceTree = "<group>"; };
 		FBF2A2F120CD19D87F6D53DB /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
@@ -145,6 +150,16 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		00CBBFC95F1DA0E923511531 /* mix */ = {
+			isa = PBXGroup;
+			children = (
+				B6EEB6827B6A6447E940C472 /* main.c */,
+				D99BCCDEF5458FAD1981EBA8 /* mix.c */,
+				8FC3202E37BE683622C59046 /* mix.h */,
+			);
+			path = mix;
+			sourceTree = "<group>";
+		};
 		0F3D47286A6C64FBCE2D6E81 /* tests */ = {
 			isa = PBXGroup;
 			children = (
@@ -225,6 +240,7 @@
 				016B77B7CE38C3F648BF3FDA /* uppercase.c */,
 				EDFD7467747EE7F43E4565D2 /* boot */,
 				EDCB9CAA7E0060C10F5DC8D3 /* metal */,
+				00CBBFC95F1DA0E923511531 /* mix */,
 				B4C90ACB74C92CCB8D851326 /* primes */,
 				3BB179E995981215C720A98D /* sdk */,
 				239F6CF12AF17E0718B9B0DE /* tally */,
@@ -296,6 +312,7 @@
 				AA0FFC1282963EEBFFE96C06 /* attributes.h */,
 				858412DB6A0046524C8ABE0B /* build_session.h */,
 				E1070E4B29CD87C50E08ED28 /* commands.h */,
+				D4ACF2FEC291A98B845867C2 /* compiled_file.h */,
 				22C4F8CC42110E23B0319945 /* compiler.metal */,
 				0F50F40F0F7A3B82C41B3210 /* constants.h */,
 				371016DC7F95DDC4AE470343 /* core.h */,
@@ -336,6 +353,7 @@
 				DB05776008D76DCA271104B5 /* types.h */,
 				32401045CD7ADF9172BE2593 /* values.h */,
 				B23AFA3915829F26A264B964 /* version.h */,
+				F48089492713CDD62A74832E /* whole_program.h */,
 				6737D903F09AFCD01331BD7F /* worker.h */,
 			);
 			path = src;
