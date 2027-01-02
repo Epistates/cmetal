@@ -1,5 +1,6 @@
 #pragma once
 
+#include <charconv>
 #include "session.h"
 
 namespace mc {
@@ -61,62 +62,108 @@ public:
     }
 
     std::string facts(const fs::path &path) const {
-        @autoreleasepool {
-            NSString *input = [NSString stringWithUTF8String:path.c_str()];
-            if (!input) throw std::runtime_error("--facts needs UTF-8 file names");
-            const Unit &u = file.unit;
-            // Read the names that reached the linker, including asm labels
-            // and compiler helpers. The C identifier alone can be misleading.
-            const uint *object = arena.object.data + file.base.object;
-            uint table = symbolStart(u);
-            size_t strings = table + 16 * size_t(u.symbolCount);
-            if (strings + u.stringSize > u.objectSize)
-                throw std::runtime_error("invalid symbol table in function report");
-            const char *names = reinterpret_cast<const char *>(object) + strings;
-            auto symbolName = [&](uint index) -> NSString * {
-                if (index >= u.symbolCount) throw std::runtime_error("invalid function symbol");
-                uint offset = object[table / 4 + index * 4];
-                if (offset >= u.stringSize || !std::memchr(names + offset, 0, u.stringSize - offset))
-                    throw std::runtime_error("invalid function symbol name");
-                NSString *name = [NSString stringWithUTF8String:names + offset];
-                if (!name) throw std::runtime_error("invalid function symbol encoding");
-                return name;
-            };
-            auto *functions = [NSMutableArray arrayWithCapacity:u.definitions];
-            for (uint i = 0; i < u.symbols; ++i) {
-                const auto &f = symbol(i);
-                if (f.storage != Routine || !f.begin) continue;
-                auto id = identifier(f);
-                NSString *name = [[NSString alloc] initWithBytes:id.data()
-                                                          length:id.size() encoding:NSUTF8StringEncoding];
-                if (!name) throw std::runtime_error("invalid function name encoding");
-                const auto &b = body(i);
-                // Unused bodies may have been cleared by layout. Report only
-                // their disposition. A C inline definition can require an import.
-                if (f.inlineOnly || !b.used) {
-                    [functions addObject:@{@"name": name, @"status": f.inlineOnly ? @"inline_only" : @"discarded"}];
-                } else {
-                    auto *calls = [NSMutableArray array];
-                    branches(i, [&](Reloc r, bool link) {
-                        uint index = r.target & RuntimeFlag ? u.helperSymbols[r.target & 3] : body(r.target).symbol;
-                        NSString *target = symbolName(index);
-                        bool defined = (object[table / 4 + index * 4 + 1] & 0xff00u) != 0; // n_sect
-                        [calls addObject:@{@"offset": @(4 * r.word), @"op": link ? @"bl" : @"b",
-                                           @"target": target, @"defined_here": @(defined)}];
-                    });
-                    [functions addObject:@{@"name": name, @"symbol": symbolName(b.symbol), @"status": @"emitted",
-                                           @"code_bytes": @(4 * b.words), @"direct_branches": calls,
-                                           @"calls": @(b.calls), @"tail_calls": @(b.tailCalls),
-                                           @"constant_folds": @(b.folds), @"dead_stores": @(b.deadStores)}];
-                }
+        const Unit &u = file.unit;
+        // Write the fixed fields in sorted order, without building a tree
+        // of collections and boxed numbers for every function and branch.
+        std::string row;
+        row.reserve(128 + path.native().size() + 160 * size_t(u.definitions));
+        auto number = [&](uint value) {
+            char digits[10];
+            row.append(digits, std::to_chars(digits, digits + sizeof(digits), value).ptr);
+        };
+        auto quote = [&](std::string_view text, const char *invalid) {
+            // Identifiers, Darwin symbols and simple filenames are ASCII.
+            // Keep Foundation's escaping and UTF-8 checks for other strings.
+            if (std::all_of(text.begin(), text.end(), [](unsigned char c) {
+                return c >= 32 && c < 127 && c != '"' && c != '\\' && c != '/';
+            })) {
+                row += '"';
+                row += text;
+                row += '"';
+                return;
             }
-            NSDictionary *row = @{@"cmetal_facts": @1, @"input": input, @"opt": @(level),
-                                  @"inlined_calls": @(u.inlinedCalls), @"cross_file_inlines": @(u.importedCalls),
-                                  @"functions": functions};
-            NSData *json = [NSJSONSerialization dataWithJSONObject:row options:NSJSONWritingSortedKeys error:nullptr];
-            if (!json) throw std::runtime_error("cannot encode function facts");
-            return std::string(static_cast<const char *>(json.bytes), json.length) + '\n';
+            @autoreleasepool {
+                NSString *name = [[NSString alloc] initWithBytes:text.data()
+                                                          length:text.size() encoding:NSUTF8StringEncoding];
+                if (!name) throw std::runtime_error(invalid);
+                NSData *json = [NSJSONSerialization dataWithJSONObject:name
+                                    options:NSJSONWritingFragmentsAllowed error:nullptr];
+                if (!json) throw std::runtime_error("cannot encode function facts");
+                row.append(static_cast<const char *>(json.bytes), json.length);
+            }
+        };
+        // Read the names that reached the linker, including asm labels
+        // and compiler helpers. The C identifier alone can be misleading.
+        const uint *object = arena.object.data + file.base.object;
+        uint table = symbolStart(u);
+        size_t strings = table + 16 * size_t(u.symbolCount);
+        if (strings + u.stringSize > u.objectSize)
+            throw std::runtime_error("invalid symbol table in function report");
+        const char *names = reinterpret_cast<const char *>(object) + strings;
+        auto emitSymbol = [&](uint index) {
+            if (index >= u.symbolCount) throw std::runtime_error("invalid function symbol");
+            uint offset = object[table / 4 + index * 4];
+            if (offset >= u.stringSize) throw std::runtime_error("invalid function symbol name");
+            const char *name = names + offset;
+            auto end = static_cast<const char *>(std::memchr(name, 0, u.stringSize - offset));
+            if (!end) throw std::runtime_error("invalid function symbol name");
+            quote({name, size_t(end - name)}, "invalid function symbol encoding");
+        };
+        row += R"({"cmetal_facts":1,"cross_file_inlines":)";
+        number(u.importedCalls);
+        row += R"(,"functions":[)";
+        for (uint i = 0; i < u.symbols; ++i) {
+            const auto &f = symbol(i);
+            if (f.storage != Routine || !f.begin) continue;
+            if (row.back() != '[') row += ',';
+            auto id = identifier(f);
+            const auto &b = body(i);
+            // Unused bodies may have been cleared by layout. Report only
+            // their disposition. A C inline definition can require an import.
+            if (f.inlineOnly || !b.used) {
+                row += R"({"name":)";
+                quote(id, "invalid function name encoding");
+                row += f.inlineOnly ? R"(,"status":"inline_only"})" : R"(,"status":"discarded"})";
+                continue;
+            }
+            row += R"({"calls":)";
+            number(b.calls);
+            row += R"(,"code_bytes":)";
+            number(4 * b.words);
+            row += R"(,"constant_folds":)";
+            number(b.folds);
+            row += R"(,"dead_stores":)";
+            number(b.deadStores);
+            row += R"(,"direct_branches":[)";
+            branches(i, [&](Reloc r, bool link) {
+                uint index = r.target & RuntimeFlag ? u.helperSymbols[r.target & 3] : body(r.target).symbol;
+                if (index >= u.symbolCount) throw std::runtime_error("invalid function symbol");
+                bool defined = (object[table / 4 + index * 4 + 1] & 0xff00u) != 0; // n_sect
+                if (row.back() != '[') row += ',';
+                row += R"({"defined_here":)";
+                row += defined ? "true" : "false";
+                row += R"(,"offset":)";
+                number(4 * r.word);
+                row += link ? R"(,"op":"bl","target":)" : R"(,"op":"b","target":)";
+                emitSymbol(index);
+                row += '}';
+            });
+            row += R"(],"name":)";
+            quote(id, "invalid function name encoding");
+            row += R"(,"status":"emitted","symbol":)";
+            emitSymbol(b.symbol);
+            row += R"(,"tail_calls":)";
+            number(b.tailCalls);
+            row += '}';
         }
+        row += R"(],"inlined_calls":)";
+        number(u.inlinedCalls);
+        row += R"(,"input":)";
+        quote(path.native(), "--facts needs UTF-8 file names");
+        row += R"(,"opt":)";
+        number(level);
+        row += "}\n";
+        return row;
     }
 };
 

@@ -178,6 +178,25 @@ final class CompilerTests: XCTestCase {
         }
     }
 
+    func testFactEncoding() throws {
+        let session = try compiler()
+        let names = ["plain.c", "a/b.c", "☃.c", "a\"b\\c\t\n\r\u{1}.c"]
+        let inputs = names.map {
+            Compiler.Source(filename: $0, contents: "int f(void){return 3;}")
+        }
+        let batch = try session.compileBatch(inputs, arguments: ["--facts"])
+        for (name, item) in zip(names, batch.results) {
+            XCTAssertEqual(item.status, 0)
+            let line = item.standardOutput
+            XCTAssertEqual(line.last, 10)
+            XCTAssertFalse(line.dropLast().contains(10))
+            let row = try XCTUnwrap(JSONSerialization.jsonObject(with: line) as? [String: Any])
+            XCTAssertEqual(row["input"] as? String, name)
+            let functions = try XCTUnwrap(row["functions"] as? [[String: Any]])
+            XCTAssertEqual(functions.first?["symbol"] as? String, "_f")
+        }
+    }
+
     func testSessionLifetimeAndIsolation() throws {
         let source = "int f(void) { return 7; }"
         func makeObject() throws -> Data {
