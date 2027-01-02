@@ -318,8 +318,9 @@ MC_NOINLINE inline Diagnostic readHeader(DEV const uchar *src, DEV const Token *
     if (ts[i].kind != '{') return issue(ts[i], MissingBody);
     if (f.block) return issue(ts[i], ExternDefinition);
     if (!first) return issue(ts[i], GroupedDefinition);
-    for (uint k = 0; k < f.arity; ++k)
-        if (!f.params[k] || ts[f.params[k]].kind != Ident) return issue(ts[f.name], MissingParamName);
+    if (records->version < C23)
+        for (uint k = 0; k < f.arity; ++k)
+            if (!f.params[k] || ts[f.params[k]].kind != Ident) return issue(ts[f.name], MissingParamName);
     // In a definition an empty list specifies zero parameters.
     if (f.paramList == UnspecifiedList) f.paramList = FixedList;
     f.begin = i;
@@ -685,8 +686,12 @@ MC_NOINLINE inline void declarationBounds(DEV Unit *u, DEV const uchar *src, DEV
                 }
             }
             if (bound || inner) {
-                if (f.begin) f.boundParams |= 1u << p;
-                else {
+                if (f.begin) {
+                    f.boundParams |= 1u << p;
+                    // An unnamed C23 parameter still evaluates its bounds.
+                    // Save the opening bracket in place of its missing name.
+                    if (!f.params[p]) f.params[p] = open;
+                } else {
                     // Preserve the parameter list through the last bound.
                     // A zero offset skips that part of the declarator.
                     for (uint k = checks; k <= p; ++k)
@@ -696,7 +701,7 @@ MC_NOINLINE inline void declarationBounds(DEV Unit *u, DEV const uchar *src, DEV
                 }
             }
         }
-        if (f.params[p])
+        if (f.params[p] && ts[f.params[p]].kind == Ident)
             reader.scratch->locals[reader.live++] = Local{f.params[p], f.types[p], None, 0, None,
                                                  (f.registerParams >> p) & 1};
     }

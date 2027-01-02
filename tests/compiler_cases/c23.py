@@ -22,6 +22,76 @@ def c23_abi():
     print("ok   C23 bool, nullptr_t, auto, typeof, UTF-8, and variadic calls across 16 ABI pairings")
 
 
+def c23_parameters_and_labels():
+    unit = source("unused.c", r"""
+#include <stdarg.h>
+typedef int T;
+struct Triple { long a,b,c; };
+int combine(T, int, struct Triple, double, int, int, int, int, int, int, int, int last) {
+    T x = 2;
+    return last + x;
+}
+static int count;
+static int size(int n) { ++count; return n; }
+int array(int n, int [size(n)], int m, int [m][size(n)]) { return count; }
+int anonymous(int (*)(int), int, ...) {
+    va_list ap;
+    va_start(ap);
+    int n = va_arg(ap, int);
+    va_end(ap);
+    return n;
+}
+int blocks(int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        if (i % 2 == 0) goto next;
+        sum += i;
+    next:
+    }
+    switch (n) {
+    case 1:
+        int k = sum + 8;
+        sum = k;
+        break;
+    case 3:
+    case 5:
+        goto add;
+    default:
+    }
+    return sum;
+add:
+    typedef int Local;
+    Local term = sum + n;
+    return term;
+}
+""")
+    caller = source("unused-main.c", r"""
+struct Triple { long a,b,c; };
+int combine(int,int,struct Triple,double,int,int,int,int,int,int,int,int);
+int array(int, int *, int m, int [m][3]);
+int anonymous(int (*)(int),int,...);
+int blocks(int);
+int main(void) {
+    struct Triple triple = {7,8,9};
+    int a[3], b[2][3];
+    if (combine(0,1,triple,4.,5,6,7,8,9,10,11,40) != 42) return 1;
+    if (array(3,a,2,b) != 2) return 2;
+    if (anonymous(blocks, 0, 91) != 91) return 3;
+    if (blocks(1) != 8 || blocks(3) != 4 || blocks(5) != 9 || blocks(6) != 9) return 4;
+    return 0;
+}
+""")
+    for i, tool in enumerate((CLANG, [*CC, "-O0"], [*CC, "-O3"])):
+        for path in (unit, caller):
+            run(*tool, "-std=c23", "-c", path, "-o", f"{path.stem}{i}.o")
+    for i, j in ((0,0), (1,0), (0,1), (2,0), (0,2), (2,2)):
+        run(*CLANG, f"unused{i}.o", f"unused-main{j}.o", "-o", "unused")
+        run("./unused")
+    for text in ("int f(int){return 1;}", "void f(void){tail:}", "void f(void){here: int x=1;}"):
+        run(*CC, "-std=c17", "-c", source("old.c", text), fails=True)
+    print("ok   C23 unnamed parameters, evaluated bounds, ABI slots and labels as block items")
+
+
 def c23_preprocessing():
     macros = r"""
 #define EMPTY
@@ -218,6 +288,7 @@ def c23_diagnostics():
         "int main(){return nullptr<nullptr;}", "int main(){int x=0;return *(nullptr+&x);}",
         "int f();int main(){return f(5);}", "int f(x) int x; {return x;}",
         "void g(void (*f)()){f(3);}", "int f(...){return 1;} int f();",
+        "void g(int a){if(a) label: int x=0;}", "int f(int n){goto L; int a[n]; L: return n;}",
         "int x=1'u;", "int x=0x'2a;", "int x=0b'1;", "int x=1''2;",
         "double x=12.'3;", "double x=1e'2;", "double x=1e2'f;", "double x=0xA'p3;",
         "int x=u8'\\u00e9';", "int f(){auto v=(void)0;}",

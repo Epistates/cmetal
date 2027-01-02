@@ -75,6 +75,7 @@ int main() {
 - Infer the type of one initialized name with `auto`, including file-scope, static and qualified declarations. Use `typeof` to retain qualifiers or `typeof_unqual` to remove top-level qualifiers.
 - Use `bool`, `true`, `false`, `static_assert`, `alignas`, `alignof`, `thread_local` and `nullptr` directly. The type of `nullptr` is distinct from `void *`. Include `<stddef.h>` for `nullptr_t`.
 - A declaration like `int f()` specifies zero arguments. A variadic function may use `(...)` alone. Call `va_start(ap)` with just the list or use the earlier two-argument form.
+- A function definition can omit parameter names. For example, `int second(int, int b) { return b; }` accepts two arguments. Inside a block, place a label before a declaration or just before the closing brace.
 - Write binary integers such as `0b1010'1100` and use apostrophes between digits in integer or floating constants. The `u8` prefix gives character constants and string elements type `unsigned char`, also available as `char8_t` in `<uchar.h>`.
 - Use `#elifdef`, `#elifndef` and `__VA_OPT__`. For example, `#define LOG(fmt, ...) printf(fmt __VA_OPT__(,) __VA_ARGS__)` inserts a comma when the expanded arguments contain tokens. GNU modes also accept `__VA_OPT__`.
 - The built-in headers provide integer width macros, checked addition, subtraction and multiplication in `<stdckdint.h>`, and the fourteen bit operations in `<stdbit.h>` for unsigned integers from `unsigned char` through `unsigned long long`.

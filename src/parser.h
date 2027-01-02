@@ -3440,7 +3440,7 @@ struct Parser {
             frame.fallback = result.ops;
             if (!take(':')) { fail(MissingCaseColon); return; }
         } else caseLabel(name, frame.selector, value);
-        if (kind() == '}' || kind() == End) fail(BadStatement);
+        if (kind() == End || (kind() == '}' && records->version < C23)) fail(BadStatement);
     }
 
     enum : uint { Statement, ReturnValue, ForInit, Test, Step };
@@ -4239,7 +4239,7 @@ struct Parser {
                 if (sameName(src, ts[ir[at].arg], ts[name])) return at;
         return None;
     }
-    void label() {
+    void label(bool inBlock) {
         uint hash = bucket(src, ts[i], LabelBuckets);
         if (labelAt(i, hash) != None) { fail(DuplicateLabel); return; }
         if (!hasLabels) {
@@ -4248,6 +4248,9 @@ struct Parser {
         }
         scratch->labels[hash] = emit(NoOp, i, scratch->labels[hash], allocation);
         i += 2;
+        // C23 allows a label as a complete block item. Outside a block,
+        // an if or loop body still needs a statement.
+        if (inBlock && records->version >= C23) return;
         if (kind() == '}' || kind() == End || kind() == Static || kind() == Extern || kind() == Typedef || kind() == AutoType || automaticWord(kind()) ||
             (startsType(i) && !(kind() == Ident && ts[i + 1].kind == ':'))) fail(BadStatement);
     }
@@ -4366,8 +4369,10 @@ struct Parser {
                     type = local;
                 }
             }
+            uint param = f.params[j];
             if (f.boundParams & (1u << j)) {
-                i = f.params[j] + 1;
+                if (ts[param].kind == '[') { i = param; param = 0; }
+                else i = param + 1;
                 while (ts[i].kind == ')') ++i;
                 if (!ts[i].high) {
                     ++i; // skip the outer bracket of an adjusted array
@@ -4378,7 +4383,10 @@ struct Parser {
                 if (variableRows(records, type)) type = parameterType(type, false);
                 if (result.diag.error) return;
             }
-            scratch->locals[j] = Local{f.params[j], type, None, 0, None, (f.registerParams >> j) & 1};
+            // Keep every ABI slot, including unnamed parameters. The
+            // opening brace cannot match an identifier in a name lookup.
+            scratch->locals[j] = Local{param ? param : f.begin, type, None, 0, None,
+                                       (f.registerParams >> j) & 1};
             if (!f.identifierList) ++live;
         }
         i = f.begin + 1;
@@ -4408,7 +4416,7 @@ struct Parser {
                 staticAssertion();
                 continue;
             }
-            if (k == Ident && ts[i + 1].kind == ':') { label(); continue; }
+            if (k == Ident && ts[i + 1].kind == ':') { label(inBlock); continue; }
             if (take('{')) { enter('{'); continue; }
             if (take('}')) {
                 if (!inBlock) { fail(BadStatement); return; }
