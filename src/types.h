@@ -1,6 +1,9 @@
 #pragma once
 #include "lexer.h"
 #include "constants.h"
+#ifndef __METAL_VERSION__
+#include <new>
+#endif
 
 namespace mc {
 inline Diagnostic issue(Token t, uint error) {
@@ -96,30 +99,72 @@ struct GenericScratch {
     GenericType types[MaxValues];
     Selection spans[MaxOps];
 };
-struct Records {
-    uint gnu, version, plainChar, typeQueries, blockScope;
-    Alias aliases[MaxAliases];
-    uint heads[MaxAliases], aliasCount;
-    Record tags[MaxRecords];
+// One header holds the scratch used for ordered declarations. The
+// following pages hold only the tables a file can grow. Eight pages
+// cover the language limits. A single page suffices for small units.
+enum : uint {
+    MaxTypePages = 8, PageAliases = MaxAliases / MaxTypePages, PageTags = MaxRecords / MaxTypePages,
+    PageFields = MaxFields / MaxTypePages, PageCallbacks = MaxCallbacks / MaxTypePages
+};
+static_assert(PageAliases * MaxTypePages == MaxAliases && PageTags * MaxTypePages == MaxRecords &&
+              PageFields * MaxTypePages == MaxFields && PageCallbacks * MaxTypePages == MaxCallbacks,
+              "type pages must cover the exact language limits");
+struct TypePage {
+    Alias aliases[PageAliases];
+    Record tags[PageTags];
+    Field fields[PageFields];
+    Symbol callbacks[PageCallbacks];
+};
+struct TypeWork {
+    uint heads[MaxAliases];
     RecordFrame definitions[MaxFrames];
-    Field fields[MaxFields];
-    uint tagCount, fieldCount;
     uint vectors[2][RowType]; // by total width and unqualified lane type
     EnumTag enums[MaxEnums];
-    uint enumCount;
-    Symbol callbacks[MaxCallbacks];
-    // Only the ordered type pass uses these frames. A nested function
-    // parameter suspends its parent's partially read signature.
+    // A nested function parameter suspends its parent's partially read signature.
     Symbol signatures[MaxFrames];
-    uint callbackCount;
     Row rows[MaxRows];
-    uint rowCount, abstractRows;
     ConstantStack constants, indices;
     GenericScratch generic;
 };
+struct Records {
+    uint gnu, version, plainChar, typeQueries, blockScope;
+    uint aliasCount, tagCount, fieldCount, enumCount, callbackCount, rowCount, abstractRows;
+    uint pages, overflow;
+    union { TypeWork work; TypePage items; };
+
+    // Called only by ordered type and declaration passes, before an
+    // insertion. Never let a dense input spill into the next file.
+    bool fits(uint count, uint perPage) DEV {
+        if (count <= pages * perPage) return true;
+        overflow = 1;
+        return false;
+    }
+#ifndef __METAL_VERSION__
+    // CPU storage is reused. Start the lifetime of the correct union
+    // member whenever a page changes roles between compilations.
+    Records() : pages(None) {}
+    void activate(uint n) {
+        if (n && (!pages || pages == None)) ::new (&work) TypeWork;
+        if (!n && pages) ::new (&items) TypePage;
+        pages = n;
+    }
+#endif
+};
+template<class T> inline DEV auto &typeAlias(DEV T *r, uint i) {
+    return r[1 + i / PageAliases].items.aliases[i % PageAliases];
+}
+template<class T> inline DEV auto &recordTag(DEV T *r, uint i) {
+    return r[1 + i / PageTags].items.tags[i % PageTags];
+}
+template<class T> inline DEV auto &recordField(DEV T *r, uint i) {
+    return r[1 + i / PageFields].items.fields[i % PageFields];
+}
+template<class T> inline DEV auto &callbackSignature(DEV T *r, uint i) {
+    return r[1 + i / PageCallbacks].items.callbacks[i % PageCallbacks];
+}
 inline uint tagIndex(uint type) { return ((type & ~ZeroFlag) >> TagShift) - 1; }
 inline uint vectorLane(DEV const Records *r, uint type) {
-    return r->fields[r->tags[tagIndex(type)].first].type;
+    return recordField(r, recordTag(r, tagIndex(type)).first).type;
 }
 inline uint signedLane(uint lane) {
     uint width = widthShift(lane);
@@ -131,12 +176,12 @@ inline uint comparisonLane(DEV const Records *r, uint lane) {
     return widthShift(lane) ? signedLane(lane) : r->plainChar;
 }
 inline bool flexibleRecord(DEV const Records *r, uint type) {
-    return record(type) && r->tags[tagIndex(type)].flexible;
+    return record(type) && recordTag(r, tagIndex(type)).flexible;
 }
 inline uint typeSize(DEV const Records *r, uint type) {
     if (isVoid(type) || functionType(type) || incompleteEnum(type)) return 0;
-    if (row(type)) return tagIndex(type) < r->rowCount ? r->rows[tagIndex(type)].bytes : 0;
-    return record(type) ? r->tags[tagIndex(type)].bytes : (complexType(type) ? 2u : 1u) << widthShift(type);
+    if (row(type)) return tagIndex(type) < r->rowCount ? r->work.rows[tagIndex(type)].bytes : 0;
+    return record(type) ? recordTag(r, tagIndex(type)).bytes : (complexType(type) ? 2u : 1u) << widthShift(type);
 }
 // const and volatile also qualify the array. restrict applies to the
 // pointer element alone, so preserve it in the shared shape.
@@ -153,12 +198,12 @@ inline uint findRow(DEV const Row *rows, uint count, uint type, uint extent) {
 }
 inline bool variableRows(DEV const Records *r, uint type) {
     if (baseType(type) != RowType || tagIndex(type) >= r->rowCount) return false;
-    Row shape = r->rows[tagIndex(type)];
+    Row shape = r->work.rows[tagIndex(type)];
     return !shape.bytes && shape.extent != None;
 }
 inline uint defineRow(DEV Records *r, uint type, uint extent) {
     if (flexibleRecord(r, type)) return None;
-    uint index = findRow(r->rows, r->rowCount, type, extent);
+    uint index = findRow(r->work.rows, r->rowCount, type, extent);
     if (index == MaxRows) return None;
     if (index == r->rowCount) {
         uint size = typeSize(r, type);
@@ -166,17 +211,17 @@ inline uint defineRow(DEV Records *r, uint type, uint extent) {
         if ((!size && !variable) || !extent || (extent < DeferredBound &&
                 (extent > MaxRecordBytes || (size && extent > MaxRecordBytes / size)))) return None;
         uint bytes = extent >= DeferredBound ? 0 : size * extent;
-        r->rows[r->rowCount++] = Row{rowElement(type), extent, bytes};
+        r->work.rows[r->rowCount++] = Row{rowElement(type), extent, bytes};
     }
     return rowId(index, type);
 }
 inline uint leafType(DEV const Records *r, uint type) {
-    while (row(type)) type = qualify(r->rows[tagIndex(type)].type, qualifiers(type));
+    while (row(type)) type = qualify(r->work.rows[tagIndex(type)].type, qualifiers(type));
     return type;
 }
 inline uint typeAlignment(DEV const Records *r, uint type) {
     type = leafType(r, type);
-    return record(type) ? r->tags[tagIndex(type)].alignment : typeSize(r, type) >> uint(complexType(type));
+    return record(type) ? recordTag(r, tagIndex(type)).alignment : typeSize(r, type) >> uint(complexType(type));
 }
 inline bool validAlignment(Alignment requested, uint natural) {
     return !requested.standard || !requested.bytes || requested.bytes >= natural;
@@ -187,7 +232,7 @@ inline uint scalarFPClass(uint type) {
     return floating(type) ? (wideType(type) ? DoubleType : componentType(type)) : 0;
 }
 inline uint fpClass(DEV const Records *r, uint type) {
-    return record(type) ? r->tags[tagIndex(type)].fp : scalarFPClass(type);
+    return record(type) ? recordTag(r, tagIndex(type)).fp : scalarFPClass(type);
 }
 inline uint alignTo(uint n, uint alignment) { return (n + alignment - 1) & ~(alignment - 1); }
 
@@ -204,7 +249,7 @@ inline uint callIndex(uint type) {
 inline uint functionAddressType(DEV const Records *r, DEV const Symbol *fs, uint id) {
     Symbol f = fs[id];
     for (uint j = 0; j < r->callbackCount; ++j)
-        if (sameSignature(r->callbacks[j], f)) return callbackType(j);
+        if (sameSignature(callbackSignature(r, j), f)) return callbackType(j);
     uint j = 0;
     while (j < id && (fs[j].storage || !sameSignature(fs[j], f))) ++j;
     return (j << SymbolShift) | (FunctionSymbol + Pointer);
@@ -212,7 +257,7 @@ inline uint functionAddressType(DEV const Records *r, DEV const Symbol *fs, uint
 inline DEV const Symbol &callTarget(DEV const Records *r, DEV const Symbol *fs, uint arg) {
     if (!(arg & IndirectCall)) return fs[arg];
     uint index = arg & ~IndirectCall;
-    return index < MaxCallbacks ? r->callbacks[index] : fs[index - MaxCallbacks];
+    return index < MaxCallbacks ? callbackSignature(r, index) : fs[index - MaxCallbacks];
 }
 
 // Compatibility with an incomplete array is not transitive. Keep every
@@ -227,8 +272,8 @@ inline uint PointerContext::completeRows(REF uint &a, REF uint &b, REF uint *pat
     for (;;) {
         if ((x >= records->rowCount && x - MaxRows >= count) ||
             (y >= records->rowCount && y - MaxRows >= count)) return 0;
-        Row left = x < records->rowCount ? records->rows[x] : rows[x - MaxRows];
-        Row right = y < records->rowCount ? records->rows[y] : rows[y - MaxRows];
+        Row left = x < records->rowCount ? records->work.rows[x] : rows[x - MaxRows];
+        Row right = y < records->rowCount ? records->work.rows[y] : rows[y - MaxRows];
         if (left.extent != right.extent && left.extent < DeferredBound && right.extent < DeferredBound)
             return 0;
         // A known bound wins over a VLA, and a VLA wins over [].
@@ -339,9 +384,9 @@ inline bool compatiblePrototype(DEV const Records *records, DEV const Symbol &a,
 inline uint aliasAt(DEV const Records *r, DEV const uchar *src, DEV const Token *ts,
                     Token name, uint at) {
     if (!r->aliasCount) return 0;
-    uint id = r->heads[bucket(src, name, MaxAliases)];
+    uint id = r->work.heads[bucket(src, name, MaxAliases)];
     while (id) {
-        Alias a = r->aliases[id - 1];
+        Alias a = typeAlias(r, id - 1);
         if (a.name < at && at < a.end && sameName(src, name, ts[a.name])) return id;
         id = a.previous;
     }
@@ -421,7 +466,7 @@ inline void bindArithmetic(DEV Token *ts, uint at, uint plainChar) {
 inline void bindName(DEV const Records *r, DEV const uchar *src, DEV Token *ts, uint at, bool ordered) {
     uint id = aliasAt(r, src, ts, ts[at], at);
     if (!id) return;
-    Alias a = r->aliases[id - 1];
+    Alias a = typeAlias(r, id - 1);
     if (a.type == None) {
         ts[at].high = id;
         ts[at].numberType = a.extent;
@@ -438,7 +483,7 @@ inline void bindSpecifier(DEV const Records *r, DEV const uchar *src, DEV Token 
 }
 
 inline ConstValue enumLiteral(DEV const Records *r, DEV const Token *ts, Token use) {
-    Token name = ts[r->aliases[use.high - 1].name];
+    Token name = ts[typeAlias(r, use.high - 1).name];
     return ConstValue{use.numberType, name.high, name.numberType, 0, 0, 0};
 }
 
@@ -451,7 +496,7 @@ inline void bindAliases(DEV const Records *r, DEV const uchar *src, DEV Token *t
 }
 
 inline uint arrayAlias(DEV const Records *r, uint type, uint extent) {
-    uint id = findRow(r->rows, r->rowCount, type, extent);
+    uint id = findRow(r->work.rows, r->rowCount, type, extent);
     return id < r->rowCount ? rowId(id, type) : None;
 }
 
@@ -570,7 +615,7 @@ inline uint readBase(DEV const Records *r, DEV const Token *ts, REF uint &i, REF
             type = instance;
         }
     } else if (t.alias) {
-        Alias a = r->aliases[t.alias - 1];
+        Alias a = typeAlias(r, t.alias - 1);
         if (instance != None) type = instance;
         else {
             // Only the owning body knows this typedef's saved sizes.
@@ -590,7 +635,7 @@ inline uint readBase(DEV const Records *r, DEV const Token *ts, REF uint &i, REF
     // The type pass can complete a forward declaration after it binds a
     // use. Recover the final representation without changing the tag ID.
     if (baseType(type) == ForwardEnum) {
-        uint completed = r->enums[tagIndex(type)].type;
+        uint completed = r->work.enums[tagIndex(type)].type;
         if (completed) type = (type & ~BaseMask) | baseType(completed);
     }
     if (wrapped) {
@@ -625,9 +670,9 @@ struct DeclSpec {
 
 inline uint fieldIndex(DEV const Records *r, DEV const uchar *src, DEV const Token *ts,
                        uint type, Token name) {
-    Record tag = r->tags[tagIndex(type)];
-    for (uint j = tag.firstVisible; j != None; j = r->fields[j].next) {
-        if (sameName(src, name, ts[r->fields[j].name])) return j;
+    Record tag = recordTag(r, tagIndex(type));
+    for (uint j = tag.firstVisible; j != None; j = recordField(r, j).next) {
+        if (sameName(src, name, ts[recordField(r, j).name])) return j;
         if (j == tag.lastVisible) break;
     }
     return None;
@@ -637,11 +682,11 @@ inline uint fieldIndex(DEV const Records *r, DEV const uchar *src, DEV const Tok
 // exactly one containing field. Climb to the requested record, keeping
 // the leaf's bit range and accumulating offsets and inherited qualifiers.
 inline Field visibleField(DEV const Records *r, uint type, uint index) {
-    uint first = r->tags[tagIndex(type)].first;
-    Field value = r->fields[index];
+    uint first = recordTag(r, tagIndex(type)).first;
+    Field value = recordField(r, index);
     while (index < first) {
-        index = r->fields[index].outer;
-        Field parent = r->fields[index];
+        index = recordField(r, index).outer;
+        Field parent = recordField(r, index);
         value.offset += parent.offset;
         value.type = qualify(value.type, qualifiers(parent.type));
     }
@@ -708,7 +753,7 @@ MC_NOINLINE inline Diagnostic layoutValue(DEV const Records *r, DEV const uchar 
             value += index * typeSize(r, type);
             extent = 0;
             if (row(type)) {
-                Row shape = r->rows[tagIndex(type)];
+                Row shape = r->work.rows[tagIndex(type)];
                 type = shape.type;
                 extent = shape.extent;
             }
@@ -720,7 +765,7 @@ MC_NOINLINE inline Diagnostic layoutValue(DEV const Records *r, DEV const uchar 
 
 inline uint enumAt(DEV const Records *r, DEV const uchar *src, DEV const Token *ts, uint at) {
     for (uint j = r->enumCount; j; --j) {
-        EnumTag tag = r->enums[j - 1];
+        EnumTag tag = r->work.enums[j - 1];
         if (tag.name != None && at < tag.end && sameName(src, ts[at], ts[tag.name])) return j - 1;
     }
     return None;
@@ -729,8 +774,8 @@ inline uint enumAt(DEV const Records *r, DEV const uchar *src, DEV const Token *
 inline Diagnostic enumReference(DEV const Records *r, DEV const uchar *src, DEV Token *ts, uint at) {
     if (ts[at + 1].kind != Ident) return issue(ts[at + 1], BadEnum);
     uint id = enumAt(r, src, ts, at + 1);
-    if (id == None || !r->enums[id].type) return issue(ts[at + 1], UnknownEnum);
-    ts[at].value = r->enums[id].type;
+    if (id == None || !r->work.enums[id].type) return issue(ts[at + 1], UnknownEnum);
+    ts[at].value = r->work.enums[id].type;
     ts[at].high = at + 2;
     return Diagnostic{};
 }
@@ -741,15 +786,15 @@ inline Diagnostic forwardEnum(DEV Records *r, DEV const uchar *src, DEV Token *t
     uint name = at + 1;
     if (ts[name].kind != Ident) return issue(ts[name], BadEnum);
     uint prior = enumAt(r, src, ts, name);
-    if (prior == None || (ts[name + 1].kind == ';' && r->enums[prior].end != end)) {
+    if (prior == None || (ts[name + 1].kind == ';' && r->work.enums[prior].end != end)) {
         for (uint j = 0; j < r->tagCount; ++j) {
-            Record tag = r->tags[j];
+            Record tag = recordTag(r, j);
             if (tag.name != None && tag.end == end && sameName(src, ts[name], ts[tag.name]))
                 return issue(ts[name], TagConflict);
         }
         if (r->enumCount == MaxEnums) return issue(ts[name], EnumLimit);
         uint id = r->enumCount++;
-        r->enums[id] = EnumTag{name, end, ((id + 1) << TagShift) | ForwardEnum};
+        r->work.enums[id] = EnumTag{name, end, ((id + 1) << TagShift) | ForwardEnum};
     }
     return enumReference(r, src, ts, at);
 }
@@ -767,9 +812,9 @@ MC_NOINLINE inline Diagnostic bindTag(DEV Records *r, DEV const uchar *src, DEV 
     if (!anonymous) {
         if (ts[name].kind != Ident) return issue(ts[name], BadRecord);
         uint e = enumAt(r, src, ts, name);
-        if (e != None && (!definition || r->enums[e].end == end)) return issue(ts[name], TagConflict);
+        if (e != None && (!definition || r->work.enums[e].end == end)) return issue(ts[name], TagConflict);
         for (uint j = id; j; --j) {
-            Record prior = r->tags[j - 1];
+            Record prior = recordTag(r, j - 1);
             if (prior.name == None || prior.end <= at || (definition && prior.end != end) ||
                 !sameName(src, ts[name], ts[prior.name])) continue;
             if (prior.isUnion != (ts[at].kind == Union)) return issue(ts[name], TagConflict);
@@ -777,9 +822,9 @@ MC_NOINLINE inline Diagnostic bindTag(DEV Records *r, DEV const uchar *src, DEV 
             break;
         }
     } else if (!definition) return issue(ts[at + 1], BadRecord);
-    if (id == MaxRecords) return issue(ts[at], RecordLimit);
+    if (!r->fits(id + 1, PageTags)) return issue(ts[at], RecordLimit);
     if (id == r->tagCount)
-        r->tags[r->tagCount++] = Record{name, 0, 0, 0, 1, 0, 0, uint(ts[at].kind == Union), end};
+        recordTag(r, r->tagCount++) = Record{name, 0, 0, 0, 1, 0, 0, uint(ts[at].kind == Union), end};
     ts[at].value = ((id + 1) << TagShift) | RecordType;
     return Diagnostic{};
 }

@@ -28,6 +28,7 @@ def frontend_tests():
     batches.batch_errors()
     batches.symbol_grids()
     batches.batch_storage()
+    batches.type_storage()
     batches.cpu_file_workers()
     objects.attribute_objects()
     darwin.native_driver()

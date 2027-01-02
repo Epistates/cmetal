@@ -510,6 +510,44 @@ def batch_storage():
     print("ok   storage reuse for 64 roots, dense symbol retry, shifted offsets and diagnostic recovery")
 
 
+def type_storage():
+    # Each dense file outgrows just one type table. Its neighbor uses
+    # names at the same indices, with different sizes and layouts.
+    def member_names(prefix, n):
+        return ",".join(f"{prefix}{i}" for i in range(n))
+
+    tags = "".join(f"struct T{i};" for i in range(65))
+    signatures = "".join(
+        f"typedef int (*P{i})(" + ",".join("ABCDE"[i // (5**j) % 5] for j in range(3)) + ");"
+        for i in range(65))
+    inputs = [
+        source("tp-a.c", "typedef short N; N a(N x){return x-1;}"),
+        source("tp-fields.c", "struct S{int " + member_names("m", 513) +
+               ";};int get(struct S *s){return s->m512;}"),
+        source("tp-enum.c", "enum E{" + member_names("e", 257) + "};int f(void){return e256;}"),
+        source("tp-tags.c", tags + "struct T64{long a;};long get(struct T64 t){return t.a;}"),
+        source("tp-fn.c", "typedef int A;typedef float B;typedef double C;typedef long D;typedef short E;" +
+               signatures + "int invoke(P64 p){return p(1,2,3);}"),
+        source("tp-b.c", "typedef long N; N b(N x){return x+1;}"),
+    ]
+    flags = ["--stats", "-O2", "-g", "-c"]
+    log = run(*CC, *flags, "--repeat", "2", *inputs).stderr
+    assert re.findall(r"type retries (\d+)", log) == ["1", "0"], log
+    objects = [s.with_suffix(".o") for s in inputs]
+    expected = [s.read_bytes() for s in objects]
+    run(CC[0], "--cpu", *flags, "--batch-size", "1", *reversed(inputs))
+    assert [s.read_bytes() for s in objects] == expected
+
+    # Type growth can expose a dense name list on the second pass.
+    both = source("tp-both.c", "enum E{" + member_names("e", 257) + "};int " +
+                  member_names("s", 300) + ";int f(void){return s299+e256;}")
+    log = run(*CC, *flags, "--repeat", "2", both, inputs[0]).stderr
+    for table in ("type", "symbol"):
+        assert re.findall(table + r" retries (\d+)", log) == ["1", "0"], log
+    assert objects[0].read_bytes() == expected[0]
+    print("ok   private type tables, shifted field and callback indices, type and symbol retries")
+
+
 def symbol_grids():
     def scheduled(log, expected, sparse=False):
         if MODE != "--verify":
@@ -541,6 +579,18 @@ int entry(void){return value;}
         result = run(*CC, "--stats", "--repeat", "2", "-c", *paths)
         scheduled(result.stderr, jobs, sparse in paths)
     assert "_entry" in run("nm", "grid-sparse.o").stdout
+
+    # Every file fits one chunk. Both queues outgrow the 65 scratch
+    # slots and the last group has unused lanes. Compare against
+    # direct, single-file CPU jobs in reverse order.
+    short = [source(f"slot{i}.c", f"int a={i},b={i + 1},c={i + 2};"
+                    f"int x(void){{return a+{i};}}int y(void){{return b+c+{i + 3};}}")
+             for i in range(65)]
+    result = run(*CC, "--stats", "--batch-size", "65", "--repeat", "2", "-c", *short)
+    scheduled(result.stderr, (130, 195, 325))
+    before = [s.with_suffix(".o").read_bytes() for s in short]
+    run(CC[0], "--cpu", "--batch-size", "1", "-c", *reversed(short))
+    assert [s.with_suffix(".o").read_bytes() for s in short] == before
 
     # Both lists exceed the pool of 4096 parser stacks. Include holes
     # between data and functions and change the input order on reuse.

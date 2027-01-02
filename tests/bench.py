@@ -80,9 +80,13 @@ def report_counts(output, batches):
         bound = sum(values(r"symbol slots of (\d+)"))
         saved = values(r"(\d+) symbol bytes avoided")[-1]
         retries = sum(int(n) for n in re.findall(r"symbol retries (\d+)", output))
-        assert slots <= bound
+        pages = sum(values(r"(\d+) type pages of"))
+        page_limit = sum(values(r"type pages of (\d+)"))
+        type_retries = sum(int(n) for n in re.findall(r"type retries (\d+)", output))
+        assert slots <= bound and pages <= page_limit
         print(f"  {slots} of {bound} symbol slots, {saved} fewer retained bytes for symbols and tables")
-        print(f"  {retries} symbol retries across all repetitions")
+        print(f"  {pages} of {page_limit} type pages")
+        print(f"  {retries} symbol retries, {type_retries} type retries across all repetitions")
         if options.headers:
             states = values(r"(\d+) shared state bytes")[-1]
             streams = values(r"(\d+) shared token bytes")[-1]

@@ -133,7 +133,10 @@ ENTRY void layoutTypes(DEV File *files ARG(0), DEV uchar *s ARG(1), DEV Token *t
     }
     if (lane) return;
 #endif
-    layoutRecords(&f.unit, records + i, s + f.textBase, t + f.base.source, chunks, plain);
+    DEV Records *types = records + f.base.types;
+    types->pages = f.typePages;
+    types->overflow = 0;
+    layoutRecords(&f.unit, types, s + f.textBase, t + f.base.source, chunks, plain);
 }
 
 // Resolve integer specifiers and link candidate typedefs and enumerators. Function
@@ -144,7 +147,7 @@ ENTRY void resolveAliases(DEV File *files ARG(0), DEV uint *owners ARG(1),
     uint owner = owners[i];
     DEV File &f = files[owner];
     if (!f.unit.diag.error)
-        bindAliases(records + owner, s + f.textBase, t + f.base.source, c[i]);
+        bindAliases(records + f.base.types, s + f.textBase, t + f.base.source, c[i]);
 }
 
 ENTRY void readHeaders(DEV File *files ARG(0), DEV uint *owners ARG(1),
@@ -154,8 +157,8 @@ ENTRY void readHeaders(DEV File *files ARG(0), DEV uint *owners ARG(1),
     DEV File &f = files[owners[i]];
     Offsets b = f.base;
     discover(&f.unit, s + f.textBase, c + b.chunk, t + b.source,
-             d + b.chunk, h + b.table, records + owners[i],
-             extraHeaders(f, records + owners[i], code), i - b.chunk);
+             d + b.chunk, h + b.table, records + b.types,
+             extraHeaders(f, records + b.types, code), i - b.chunk);
 }
 
 // The CPU driver passes the current worker's private slot. Each file's
@@ -180,15 +183,15 @@ ENTRY void indexFunctions(DEV File *files ARG(0), DEV uchar *s ARG(1), DEV Chunk
     if (f.unit.diag.error) return;
     if (chunksFor(f.unit.size) >= 128 && !f.unit.debugBudget)
         indexed = indexRoutines(&f.unit, s + f.textBase, t + b.source, c + b.chunk, d + b.chunk,
-                                extraHeaders(f, records + i, code), fn + b.symbol, h + b.table,
+                                extraHeaders(f, records + b.types, code), fn + b.symbol, h + b.table,
                                 ir + b.ir, lane, width);
     if (lane) return;
 #endif
     if (!indexed) {
         declarations(&f.unit, s + f.textBase, c + b.chunk, t + b.source,
-                     fn + b.symbol, h + b.table, d + b.chunk, records + i,
+                     fn + b.symbol, h + b.table, d + b.chunk, records + b.types,
                      parserScratch(a, i), initials + b.source, f.sections, ir + b.ir,
-                     extraHeaders(f, records + i, code));
+                     extraHeaders(f, records + b.types, code));
     }
     uint n = f.unit.size;
     if (!f.unit.diag.error && (f.unit.irCapacity > irBound(f.unit.tokens, functionLimit(n))
@@ -321,7 +324,7 @@ ENTRY void parseBodies(DEV File *files ARG(0), DEV uint *jobs ARG(1),
         DEV File &f = files[file];
         Offsets b = f.base;
         parseFunction(&f.unit, s + f.textBase, t + b.source, fn + b.symbol, h + b.table,
-                      parserScratch(a, i), ir + b.ir, bodies + b.symbol, initials + b.source, records + file,
+                      parserScratch(a, i), ir + b.ir, bodies + b.symbol, initials + b.source, records + b.types,
                       f.unit.debugBudget ? trace + b.source : trace, id, f.jumpTables != 0);
         if (f.optimize < 2)
             finishParse(f, fn[b.symbol + id], ir + b.ir, bodies[b.symbol + id], code + b.code, false);
@@ -351,7 +354,7 @@ ENTRY void initializeObjects(DEV File *files ARG(0), DEV uint *jobs ARG(1),
         if (!f.unit.objects) continue;
         Offsets b = f.base;
         evaluateInitializer(&f.unit, s + f.textBase, t + b.source, fn + b.symbol, h + b.table,
-                            parserScratch(a, i), bodies + b.symbol, initials + b.source, records + file, id);
+                            parserScratch(a, i), bodies + b.symbol, initials + b.source, records + b.types, id);
     }
 }
 
@@ -391,7 +394,7 @@ ENTRY void lowerBodies(DEV File *files ARG(0), DEV uint *jobs ARG(1),
         if (f.unit.diag.error) continue;
         Offsets b = f.base;
         lowerFunction(fn + b.symbol, bodies + b.symbol, ir + b.ir, w + b.code, r + b.source,
-                      records + file, ticketSymbol(entry), f.optimize, f.siblingCalls != 0,
+                      records + b.types, ticketSymbol(entry), f.optimize, f.siblingCalls != 0,
                       f.optimize >= 3 && !f.unit.debugBudget, f.unit.wholeProgram && !f.unit.importCount);
     }
 }

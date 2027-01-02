@@ -99,7 +99,7 @@ Pass `--facts` for one JSON line in each successful result. Shared `--stats` or 
 | Batch field | What it counts |
 | --- | --- |
 | `compilations` | Groups sent to code generation, including `--repeat` repetitions. Inputs that fail in preprocessing skip code generation. |
-| `retries` | Extra preprocessing rounds for buffer growth and repeated code generation passes for symbol capacity |
+| `retries` | Extra preprocessing rounds for buffer growth and repeated code generation passes for symbol or type capacity |
 | `splits` | Groups divided to isolate source lookup or input failures |
 | `dispatches` | Metal compute grids encoded by this request |
 | `submissions` | Metal command buffers committed by this request |

@@ -9,14 +9,14 @@ MC_NOINLINE inline Diagnostic typeConstant(DEV Records *r, DEV const uchar *src,
                                           REF uint &i, REF uint &bits, bool bound, bool field = false, uint stop = None,
                                           bool alignment = false) {
     uint error = stop != None ? BadAssertion : field ? BadBitField : bound ? BadArray : EnumValue;
-    ConstantExpression expression = {&r->constants};
+    ConstantExpression expression = {&r->work.constants};
     expression.records = r;
     expression.gnu = r->gnu;
     expression.checkRange = bound || field || stop != None;
     Field lastObject = {None, 0, 0, 0};
     uint start = i;
     for (;;) {
-        if (!resumeConstant(expression, i, r->generic)) return issue(ts[i], error);
+        if (!resumeConstant(expression, i, r->work.generic)) return issue(ts[i], error);
         Token t = ts[i];
         uint k = t.kind;
         U64 value = numberBits(t);
@@ -31,7 +31,7 @@ MC_NOINLINE inline Diagnostic typeConstant(DEV Records *r, DEV const uchar *src,
                                 (k == ',' && expression.listSeparator())))
             k = ConstantEnd;
         else if (k == '(' && ts[i + 1].kind == '{') {
-            if (!r->blockScope || !constantBlock(expression, ts, i, r->generic)) return issue(t, error);
+            if (!r->blockScope || !constantBlock(expression, ts, i, r->work.generic)) return issue(t, error);
             continue;
         } else if (k == OffsetOf || k == AlignOf) {
             if (ts[i + 1].kind != '(') return issue(t, error);
@@ -52,7 +52,7 @@ MC_NOINLINE inline Diagnostic typeConstant(DEV Records *r, DEV const uchar *src,
                 if (subscripts && token == Ident) bindName(r, src, ts, j, true);
             }
             uint bytes = 0;
-            Diagnostic d = layoutValue(r, src, ts, i, &r->indices, bytes);
+            Diagnostic d = layoutValue(r, src, ts, i, &r->work.indices, bytes);
             if (d.error) return d;
             if (!expression.push(constantValue(bytes, SizeType))) return issue(t, error);
             continue;
@@ -61,7 +61,7 @@ MC_NOINLINE inline Diagnostic typeConstant(DEV Records *r, DEV const uchar *src,
             continue;
         } else if (k == TypesCompatible) {
             uint same = 0;
-            Diagnostic d = compatibleTypes(PointerContext{r, nullptr}, ts, i, &r->indices, same, GenericBindings{r, src, ts});
+            Diagnostic d = compatibleTypes(PointerContext{r, nullptr}, ts, i, &r->work.indices, same, GenericBindings{r, src, ts});
             if (d.error) return d;
             if (!expression.push(constantValue(same, IntType))) return issue(t, error);
             continue;
@@ -132,11 +132,11 @@ MC_NOINLINE inline Diagnostic typeConstant(DEV Records *r, DEV const uchar *src,
         if (k == ConstantEnd) break;
         ++i;
         if (k == ',' && expression.selecting()) {
-            Diagnostic d = selectConstant(expression, ts, i, r->generic, GenericBindings{r, src, ts});
+            Diagnostic d = selectConstant(expression, ts, i, r->work.generic, GenericBindings{r, src, ts});
             if (d.error) return d;
         }
     }
-    ConstValue result = r->constants.values[0];
+    ConstValue result = r->work.constants.values[0];
     if (stop != None) {
         if (i != stop || pointerOrNull(result.type) || floating(result.type)) return issue(ts[start], BadAssertion);
         if (alignment) {
@@ -253,7 +253,7 @@ inline void earlyQuery(DEV Records *r, DEV const uchar *src, DEV Token *ts, uint
     if (arithmeticWord(k)) bindArithmetic(ts, spec, r->plainChar);
     else if (k == Ident && fileScope) {
         uint id = aliasAt(r, src, ts, ts[spec], spec);
-        if (!id || r->aliases[id - 1].type == None) return;
+        if (!id || typeAlias(r, id - 1).type == None) return;
         ts[spec].alias = id;
     } else if (k != Void) return;
     uint extent = 0;
@@ -316,12 +316,12 @@ MC_NOINLINE inline Diagnostic callbackParameters(DEV Records *r, DEV const uchar
             if (ts[i].kind != ')') return issue(ts[i], ExpectedParen);
             ++i;
             uint j = 0;
-            while (j < r->callbackCount && !sameSignature(r->callbacks[j], f)) ++j;
-            if (j == MaxCallbacks) return issue(ts[start], CallbackLimit);
-            if (j == r->callbackCount) r->callbacks[r->callbackCount++] = f;
+            while (j < r->callbackCount && !sameSignature(callbackSignature(r, j), f)) ++j;
+            if (!r->fits(j + 1, PageCallbacks)) return issue(ts[start], CallbackLimit);
+            if (j == r->callbackCount) callbackSignature(r, r->callbackCount++) = f;
             param = callbackType(j);
             if (!depth) { type = param; return Diagnostic{}; }
-            f = r->signatures[--depth];
+            f = r->work.signatures[--depth];
             // An extra star points at a (possibly qualified) callback.
             uint saved = f.types[f.arity];
             if (saved) param = qualify(param, saved & QualMask) + Pointer;
@@ -371,7 +371,7 @@ MC_NOINLINE inline Diagnostic callbackParameters(DEV Records *r, DEV const uchar
                 if ((pointerQualifiers & RestrictQual) || row(param)) return issue(ts[i], BadCallback);
                 if (depth == MaxFrames) return issue(ts[i], DeepNesting);
                 f.types[f.arity] = indirect ? Pointer | pointerQualifiers : 0;
-                r->signatures[depth++] = f;
+                r->work.signatures[depth++] = f;
                 f = Symbol{};
                 f.type = signatureType(param);
                 if (indirectValue(param)) {
@@ -565,7 +565,7 @@ MC_NOINLINE inline Diagnostic bindDeclarator(DEV Records *r, DEV const uchar *sr
         if (at && (recordWord(ts[at - 1].kind) || ts[at - 1].kind == Enum)) --at;
         else {
             uint alias = aliasAt(r, src, ts, ts[at], at);
-            if (!alias || r->aliases[alias - 1].type == None) return Diagnostic{};
+            if (!alias || typeAlias(r, alias - 1).type == None) return Diagnostic{};
             uint j = skipQualifiers(ts, open + 2);
             if (ts[j].kind == '*') j = skipQualifiers(ts, j + 1);
             // A typedef can be the result of a function returning a
@@ -646,7 +646,7 @@ MC_NOINLINE inline Diagnostic layoutFields(DEV Records *r, DEV const uchar *src,
                                            RecordFrame frame, uint close) {
     uint type = ts[frame.start].value, i = frame.open;
     uint cap = ts[frame.start].numberType;
-    DEV Record &tag = r->tags[tagIndex(type)];
+    DEV Record &tag = recordTag(r, tagIndex(type));
     if (tag.bytes) return issue(ts[i - 1], RedefinedRecord);
     tag.first = r->fieldCount;
     if (frame.attrs.alignment.standard) return issue(ts[i], BadAlignment);
@@ -692,7 +692,7 @@ MC_NOINLINE inline Diagnostic layoutFields(DEV Records *r, DEV const uchar *src,
             uint member = pointers(r, ts, i, spec, extent);
             if (member == None || functionType(member)) return issue(ts[i], BadType);
             bool anonymous = ts[i].kind == ';' && record(member) && recordWord(ts[base].kind) &&
-                             r->tags[tagIndex(member)].name == None && ts[base].high == i;
+                             recordTag(r, tagIndex(member)).name == None && ts[base].high == i;
             if (anonymous) name = base;
             else if (ts[i].kind == '(' && ts[i + 1].kind == '*') {
                 Diagnostic d = nestedDeclarator(r, src, ts, i, member, name, extent);
@@ -746,7 +746,7 @@ MC_NOINLINE inline Diagnostic layoutFields(DEV Records *r, DEV const uchar *src,
                 uint leaf = leafType(r, member);
                 alignment = typeSize(r, leaf) >> uint(complexType(leaf));
                 if (record(leaf)) {
-                    Record inner = r->tags[tagIndex(leaf)];
+                    Record inner = recordTag(r, tagIndex(leaf));
                     if (inner.flexible) {
                         if (!tag.isUnion || extent) return issue(ts[name], BadFlexible);
                         tag.flexible = 1;
@@ -756,7 +756,7 @@ MC_NOINLINE inline Diagnostic layoutFields(DEV Records *r, DEV const uchar *src,
                 }
                 if (!validAlignment(attrs.alignment, alignment)) return issue(ts[name], BadAlignment);
                 uint atomicAlign = isAtomic(leaf) ? alignment :
-                                   record(leaf) ? r->tags[tagIndex(leaf)].atomicAlignment : 0;
+                                   record(leaf) ? recordTag(r, tagIndex(leaf)).atomicAlignment : 0;
                 if (tight) alignment = 1;
                 if (attrs.alignment.bytes > alignment) alignment = attrs.alignment.bytes;
                 if (cap && alignment > cap) alignment = cap;
@@ -775,7 +775,7 @@ MC_NOINLINE inline Diagnostic layoutFields(DEV Records *r, DEV const uchar *src,
                 }
             }
             if (name != None) {
-                if (r->fieldCount == MaxFields) return issue(ts[name], RecordLimit);
+                if (!r->fits(r->fieldCount + 1, PageFields)) return issue(ts[name], RecordLimit);
                 uint fp = fpClass(r, leafType(r, member));
                 if (!tag.count) tag.fp = fp;
                 else if (tag.fp != fp) tag.fp = 0;
@@ -789,19 +789,19 @@ MC_NOINLINE inline Diagnostic layoutFields(DEV Records *r, DEV const uchar *src,
                 // Keep real subobjects contiguous for positional initialization
                 // and union changes. Splice just the names for lookup.
                 uint id = r->fieldCount++, first = id, last = id;
-                r->fields[id] = Field{anonymous ? None : name, member, extent, cursor / 8, bits};
+                recordField(r, id) = Field{anonymous ? None : name, member, extent, cursor / 8, bits};
                 if (anonymous) {
-                    Record child = r->tags[tagIndex(member)];
+                    Record child = recordTag(r, tagIndex(member));
                     first = child.firstVisible;
                     last = child.lastVisible;
-                    for (uint j = first; j != None; j = r->fields[j].next) {
-                        uint token = r->fields[j].name;
+                    for (uint j = first; j != None; j = recordField(r, j).next) {
+                        uint token = recordField(r, j).name;
                         if (fieldIndex(r, src, ts, type, ts[token]) != None) return issue(ts[token], DuplicateField);
                         if (j == last) break;
                     }
-                    for (uint j = child.first; j < child.first + child.count; ++j) r->fields[j].outer = id;
+                    for (uint j = child.first; j < child.first + child.count; ++j) recordField(r, j).outer = id;
                 }
-                if (tag.lastVisible != None) r->fields[tag.lastVisible].next = first;
+                if (tag.lastVisible != None) recordField(r, tag.lastVisible).next = first;
                 else tag.firstVisible = first;
                 tag.lastVisible = last;
                 ++tag.count;
@@ -833,7 +833,7 @@ inline Diagnostic defineEnum(DEV Records *r, DEV const uchar *src, DEV Token *ts
 MC_NOINLINE inline Diagnostic defineRecord(DEV Records *r, DEV const uchar *src, DEV Token *ts,
                                            RecordFrame outer, uint end, REF uint &i) {
     uint depth = 1;
-    r->definitions[0] = outer;
+    r->work.definitions[0] = outer;
     i = outer.open + 1;
     while (depth) {
         uint k = ts[i].kind;
@@ -867,13 +867,13 @@ MC_NOINLINE inline Diagnostic defineRecord(DEV Records *r, DEV const uchar *src,
                 if (depth == MaxFrames) return issue(ts[i], DeepNesting);
                 d = bindTag(r, src, ts, i, end, true, nested.head);
                 if (d.error) return d;
-                r->definitions[depth++] = nested;
+                r->work.definitions[depth++] = nested;
                 i = nested.open + 1;
                 continue;
             }
         }
         if (k != '}') { ++i; continue; }
-        RecordFrame frame = r->definitions[--depth];
+        RecordFrame frame = r->work.definitions[--depth];
         uint close = i++;
         if (ts[i].kind == Attribute) {
             Diagnostic d = memberAttributes(src, ts, i, frame.attrs);
@@ -891,7 +891,7 @@ inline Diagnostic addAlias(DEV Records *r, DEV const uchar *src, DEV Token *ts,
                            uint name, uint type, uint extent, uint end) {
     uint prior = aliasAt(r, src, ts, ts[name], name);
     if (prior) {
-        Alias a = r->aliases[prior - 1];
+        Alias a = typeAlias(r, prior - 1);
         if (a.end == end) {
             if (a.type == None || type == None) return issue(ts[name], EnumConflict);
             if (a.type != type || a.extent != extent || extent == DeferredBound)
@@ -901,11 +901,11 @@ inline Diagnostic addAlias(DEV Records *r, DEV const uchar *src, DEV Token *ts,
         }
     }
     if (!r->aliasCount)
-        for (uint j = 0; j < MaxAliases; ++j) r->heads[j] = 0;
-    if (r->aliasCount == MaxAliases) return issue(ts[name], AliasLimit);
+        for (uint j = 0; j < MaxAliases; ++j) r->work.heads[j] = 0;
+    if (!r->fits(r->aliasCount + 1, PageAliases)) return issue(ts[name], AliasLimit);
     uint slot = bucket(src, ts[name], MaxAliases);
-    r->aliases[r->aliasCount] = Alias{name, type, extent, end, r->heads[slot]};
-    r->heads[slot] = ++r->aliasCount;
+    typeAlias(r, r->aliasCount) = Alias{name, type, extent, end, r->work.heads[slot]};
+    r->work.heads[slot] = ++r->aliasCount;
     ts[name].kind = type == None ? EnumName : AliasName;
     return Diagnostic{};
 }
@@ -916,18 +916,18 @@ inline Diagnostic defineEnum(DEV Records *r, DEV const uchar *src, DEV Token *ts
     uint id = r->enumCount;
     if (name != None) {
         uint prior = enumAt(r, src, ts, name);
-        if (prior != None && r->enums[prior].end == end) {
-            if (!incompleteEnum(r->enums[prior].type)) return issue(ts[name], TagConflict);
+        if (prior != None && r->work.enums[prior].end == end) {
+            if (!incompleteEnum(r->work.enums[prior].type)) return issue(ts[name], TagConflict);
             id = prior;
         }
         for (uint j = 0; j < r->tagCount; ++j)
-            if (r->tags[j].name != None && r->tags[j].end == end && sameName(src, ts[name], ts[r->tags[j].name]))
+            if (recordTag(r, j).name != None && recordTag(r, j).end == end && sameName(src, ts[name], ts[recordTag(r, j).name]))
                 return issue(ts[name], TagConflict);
     }
     if (id == MaxEnums) return issue(ts[at], EnumLimit);
     bool forward = id != r->enumCount;
     if (!forward) ++r->enumCount;
-    r->enums[id] = EnumTag{name, end, 0};
+    r->work.enums[id] = EnumTag{name, end, 0};
     uint bits = 0, first = r->aliasCount;
     bool negative = false, wideNegative = false, overflow = false;
     U64 largest = 0;
@@ -940,7 +940,7 @@ inline Diagnostic defineEnum(DEV Records *r, DEV const uchar *src, DEV Token *ts
             ++i;
             Diagnostic d = typeConstant(r, src, ts, i, bits, false);
             if (d.error) return d;
-            value = r->constants.values[0];
+            value = r->work.constants.values[0];
         } else if (overflow) return issue(ts[member], EnumWidth);
         U64 n = value.bits();
         bool minus = !unsignedInteger(value.type) && (n >> 63);
@@ -972,22 +972,22 @@ inline Diagnostic defineEnum(DEV Records *r, DEV const uchar *src, DEV Token *ts
     // Apple Clang gives all members of an extended enum its selected
     // integer type after the closing brace, including small constants.
     if (extended)
-        for (uint j = first; j < r->aliasCount; ++j) ts[r->aliases[j].name].numberType = base;
+        for (uint j = first; j < r->aliasCount; ++j) ts[typeAlias(r, j).name].numberType = base;
     uint type = ((id + 1) << TagShift) | base;
-    r->enums[id].type = type;
+    r->work.enums[id].type = type;
     if (forward) {
         // Update already-interned pointers, including callback parameters
         // and tag fields. The final integer rank depends on the enumerators.
         uint old = ((id + 1) << TagShift) | ForwardEnum;
         uint mask = ~TypeMask | BaseMask;
         for (uint j = 0; j < r->aliasCount; ++j)
-            if ((r->aliases[j].type & mask) == old) r->aliases[j].type ^= old ^ type;
+            if ((typeAlias(r, j).type & mask) == old) typeAlias(r, j).type ^= old ^ type;
         for (uint j = 0; j < r->fieldCount; ++j)
-            if ((r->fields[j].type & mask) == old) r->fields[j].type ^= old ^ type;
+            if ((recordField(r, j).type & mask) == old) recordField(r, j).type ^= old ^ type;
         for (uint j = 0; j < r->rowCount; ++j)
-            if ((r->rows[j].type & mask) == old) r->rows[j].type ^= old ^ type;
+            if ((r->work.rows[j].type & mask) == old) r->work.rows[j].type ^= old ^ type;
         for (uint j = 0; j < r->callbackCount; ++j) {
-            DEV Symbol &fn = r->callbacks[j];
+            DEV Symbol &fn = callbackSignature(r, j);
             if ((fn.type & mask) == old) fn.type ^= old ^ type;
             for (uint a = 0; a < fn.arity; ++a)
                 if ((fn.types[a] & mask) == old) fn.types[a] ^= old ^ type;
@@ -1026,14 +1026,14 @@ MC_NOINLINE inline Diagnostic vectorAttribute(DEV const uchar *src, DEV const To
 // A vector has positional elements but no named fields. Intern by lane
 // type and width so independent declarations get identical signatures.
 inline uint internVector(DEV Records *r, uint lane, uint bytes) {
-    DEV uint &id = r->vectors[bytes == 16][lane];
+    DEV uint &id = r->work.vectors[bytes == 16][lane];
     if (id) return id;
     uint shift = widthShift(lane), count = bytes >> shift;
-    if (r->tagCount == MaxRecords || count > MaxFields - r->fieldCount) return 0;
+    if (!r->fits(r->tagCount + 1, PageTags) || !r->fits(r->fieldCount + count, PageFields)) return 0;
     uint fp = bytes == 16 ? Vector128Class : Vector64Class;
-    r->tags[r->tagCount++] = Record{None, r->fieldCount, count, bytes, bytes, 0, fp};
+    recordTag(r, r->tagCount++) = Record{None, r->fieldCount, count, bytes, bytes, 0, fp};
     for (uint j = 0; j < count; ++j)
-        r->fields[r->fieldCount++] = Field{None, lane, 0, j << shift};
+        recordField(r, r->fieldCount++) = Field{None, lane, 0, j << shift};
     id = (r->tagCount << TagShift) | VectorType;
     return id;
 }
@@ -1077,7 +1077,7 @@ inline Diagnostic defineAliases(DEV Records *r, DEV const uchar *src, DEV Token 
     } else if (typeQuery(ts[at].kind)) earlyQuery(r, src, ts, at, end == None);
     else bindSpecifier(r, src, ts, at);
     bool inherited = (typeQuery(ts[at].kind) && !ts[at].high) ||
-                     (ts[at].alias && r->aliases[ts[at].alias - 1].extent == DeferredBound);
+                     (ts[at].alias && typeAlias(r, ts[at].alias - 1).extent == DeferredBound);
     if (type == None) type = readBase(r, ts, i, bound, inherited ? IntType : None);
     if (type == None) return issue(ts[i], BadTypedef);
     if (ts[i].kind == Attribute) {
@@ -1248,7 +1248,7 @@ inline void layoutRecords(DEV Unit *u, DEV Records *r, DEV const uchar *src, DEV
     r->version = u->version;
     r->plainChar = u->plainChar;
     r->abstractRows = r->typeQueries = 0;
-    for (uint j = 0; j < RowType; ++j) r->vectors[0][j] = r->vectors[1][j] = 0;
+    for (uint j = 0; j < RowType; ++j) r->work.vectors[0][j] = r->work.vectors[1][j] = 0;
     r->aliasCount = r->tagCount = r->fieldCount = r->enumCount = r->callbackCount = r->rowCount = 0;
     if (plain || u->diag.error) return;
     prepareDeclarations(u, src, ts, chunks);

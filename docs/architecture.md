@@ -187,7 +187,9 @@ Each allocation grows independently and retains its largest capacity until proce
 
 A declaration like `int x,y;` can add another symbol in two bytes. Reserving a complete signature, body record and two hash slots for every such pair is expensive across many files. Both Metal and standalone CPU compilation start with 32 symbols plus one per 16 source bytes, capped by the conservative bound. The previous symbol count at the same batch position can raise the estimate for a file of the same length. The estimate has no effect on the language limit. The independent CPU pass in `--verify` always reserves the conservative bound.
 
-All insertion paths check the file's slice before writing. If a file runs out of slots below its actual limit, its downstream jobs are skipped. After completion the driver widens every exhausted slice and runs the group once more, including lexing because declaration binding changes tokens. Only the completed attempt supplies diagnostics and object offsets. This preserves input order and catches real overflows at 16,384 symbols. The [batch tests](../tests/compiler_cases/batches.py) force two files to grow in the same submission and compare the objects after reversing the inputs. They also check failure after a retry and a second pass with no retries.
+[Type storage](../src/types.h) has a separate budget for each file. A header holds the scratch space for declarations. Each following page holds 256 ordinary bindings, 64 record types, 512 fields and 64 callback signatures. The first estimate uses one page plus one per 4 KiB of source, up to eight. A same-length input in the same position can reuse a higher estimate. The independent CPU verifier always uses all eight pages.
+
+Each insertion checks the file's slice. If a table fills early, the driver grows just the affected slices to their full limits and repeats the group. Lexing starts over because declaration binding changes the tokens. Symbol growth can expose a type shortage and vice versa, so the driver allows two retries. Only the last attempt supplies diagnostics and object offsets. The [batch tests](../tests/compiler_cases/batches.py) exercise each kind of type entry, simultaneous and sequential growth, real limit errors, changed input order and a second pass with no retries.
 
 ### Scheduling files on the CPU
 
@@ -203,7 +205,7 @@ The CPU prefix scan stores the lexical result of each byte in its chunk's [decla
 
 On little endian arm64, the [scanner](../src/lexer.h) classifies unambiguous ASCII runs in 16 byte NEON vectors. It derives the classification table from the scalar token and operator rules. Word and number runs can span vectors. A potential comment, literal prefix, compound operator, exponent sign or other ambiguous sequence sends the vector through the scalar automaton with the same incoming state. Each file's sentinel bounds the lookahead.
 
-A symbol capacity retry repeats the whole batch with fresh offsets. Diagnostics and output still follow input order. When checking Metal output, `--verify` compiles each reference file separately with conservative symbol capacity, scalar scans and independent token emission. The [scanner test](../tests/lexscan.cpp) compares cached and recomputed tokens directly.
+A symbol or type capacity retry repeats the whole batch with fresh offsets. Diagnostics and output still follow input order. When checking Metal output, `--verify` compiles each reference file separately with full symbol and type capacity, scalar scans and independent token emission. The [scanner test](../tests/lexscan.cpp) compares cached and recomputed tokens directly.
 
 ### Scheduling symbols on the GPU
 
@@ -213,7 +215,7 @@ For larger batches, the GPU [generates the dispatch arguments](https://developer
 
 A SIMD prefix sum assigns each selected lane its rank. One lane reserves a contiguous interval for the group with an atomic add and publishes the maximum threadgroup count so far. The three lists share storage with the completed header pass. Each entry packs a file index and symbol index into one word. Their order can vary between runs. Each job writes to its symbol's own ranges, and the layout pass still assigns final offsets in declaration order.
 
-The driver ends the scheduling encoder and starts another encoder in the same command buffer. Metal reads each grid's first three words as [dispatch arguments](https://developer.apple.com/documentation/metal/mtldispatchthreadgroupsindirectarguments). The host sets the group width to fit all kernels sharing a list. A final partial group checks the job count and the scratch limit before use, and an empty list returns immediately. There is no extra host wait. The [tests](../tests/compiler_cases/batches.py) cover the direct boundary, empty queues, sparse files, repeated jobs and batches that exceed the 4,096 parser slots.
+The driver ends the scheduling encoder and starts another encoder in the same command buffer. Metal reads each grid's first three words as [dispatch arguments](https://developer.apple.com/documentation/metal/mtldispatchthreadgroupsindirectarguments). The host sets the group width to fit all kernels sharing a list. If every input fits in one 128-byte chunk, the indirect parser and initializer lists use the same number of scratch slots as the declaration walkers, one per file. Each worker handles further jobs at a stride equal to that count. A final partial group checks the job count and the scratch limit before use, and an empty list returns immediately. There is no extra host wait. The [tests](../tests/compiler_cases/batches.py) cover the direct boundary, empty queues, sparse files, repeated jobs and batches that exceed the 4,096 parser slots.
 
 ### Build outputs and prerequisites
 

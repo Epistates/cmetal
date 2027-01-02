@@ -64,7 +64,7 @@ struct GenericBindings {
         if (!count) return None;
         uint id = ts[skipQualifiers(ts, at)].alias;
         if (!id) return None;
-        uint name = r->aliases[id - 1].name;
+        uint name = typeAlias(r, id - 1).name;
         for (uint j = count; j; --j)
             if (instances[j - 1].name == name) return instances[j - 1].type;
         return None;
@@ -88,7 +88,7 @@ struct GenericBindings {
             if (t.kind == Ident) {
                 uint j = live;
                 while (j && !sameName(src, t, ts[locals[j - 1].name])) --j;
-                if (enumerator(t) && (!j || r->aliases[t.high - 1].name > locals[j - 1].name)) {
+                if (enumerator(t) && (!j || typeAlias(r, t.high - 1).name > locals[j - 1].name)) {
                     if (!e.push(enumLiteral(r, ts, t))) return false;
                     continue;
                 }
@@ -122,7 +122,7 @@ struct GenericBindings {
             if (count == MaxDimensions - 1) return None;
             uint n = None;
             if (!count && tokens[i + 1].kind == ']') i += 2;
-            else if (!earlyIndex(records, src, tokens, i, &records->indices, n) || !n || n >= DeferredBound)
+            else if (!earlyIndex(records, src, tokens, i, &records->work.indices, n) || !n || n >= DeferredBound)
                 return None;
             bounds[count++] = n;
         }
@@ -189,7 +189,7 @@ MC_NOINLINE inline Diagnostic compatibleTypes(PointerContext context, DEV const 
                 uint id = tagIndex(t);
                 if (id >= context.records->rowCount && id - MaxRows >= context.count)
                     return issue(ts[i], BadTypeQuery);
-                Row r = id < context.records->rowCount ? context.records->rows[id] : context.rows[id - MaxRows];
+                Row r = id < context.records->rowCount ? context.records->work.rows[id] : context.rows[id - MaxRows];
                 t = r.type;
                 n = r.extent;
             }
@@ -477,7 +477,7 @@ MC_NOINLINE inline bool earlyShape(DEV Records *r, DEV const uchar *src, DEV Tok
             if (!count && ts[i + 1].kind == ']') {
                 bounds[0] = f.extent;
                 i += 2;
-            } else if (!earlyIndex(r, src, ts, i, &r->indices, bounds[count]) ||
+            } else if (!earlyIndex(r, src, ts, i, &r->work.indices, bounds[count]) ||
                        !bounds[count] || bounds[count] >= DeferredBound) return false;
             ++count;
         }
@@ -505,7 +505,7 @@ MC_NOINLINE inline bool earlyShape(DEV Records *r, DEV const uchar *src, DEV Tok
                         if (r->gnu)
                             for (uint j2 = pos + 1; j2 < f.end && ts[j2].kind != ']'; ++j2)
                                 if (ts[j2].kind == Ellipsis) { pos = j2; break; }
-                        if (!earlyIndex(r, src, ts, pos, &r->indices, next)) return false;
+                        if (!earlyIndex(r, src, ts, pos, &r->work.indices, next)) return false;
                     }
                     if (next >= MaxStaticBytes) return false;
                     if (++next > f.extent) f.extent = next;
@@ -583,7 +583,7 @@ MC_NOINLINE inline void earlyParameters(DEV Records *r, DEV const uchar *src, DE
                     uint bounds[MaxDimensions], count = 0;
                     while (ts[at].kind == '[') {
                         if (count == MaxDimensions ||
-                            !earlyIndex(r, src, ts, at, &r->indices, bounds[count])) return;
+                            !earlyIndex(r, src, ts, at, &r->work.indices, bounds[count])) return;
                         ++count;
                     }
                     while (count) {
@@ -652,13 +652,13 @@ MC_NOINLINE inline bool earlySize(DEV Records *r, DEV const uchar *src, DEV Toke
         if (ts[i].kind == '[' || (derefs && !groups && ts[i].kind != '.' && ts[i].kind != Arrow)) {
             if (ts[i].kind == '[') {
                 uint index = 0;
-                if (!earlyIndex(r, src, ts, i, &r->indices, index)) return false;
+                if (!earlyIndex(r, src, ts, i, &r->work.indices, index)) return false;
             } else --derefs;
             if (object.extent) object.extent = 0;
             else if (objectPointer(object.type)) object.type = pointee(object.type);
             else return false;
             if (row(object.type)) {
-                Row info = r->rows[tagIndex(object.type)];
+                Row info = r->work.rows[tagIndex(object.type)];
                 object.type = info.type;
                 object.extent = info.extent;
             }

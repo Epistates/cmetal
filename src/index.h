@@ -180,7 +180,7 @@ MC_NOINLINE inline Diagnostic readHeader(DEV const uchar *src, DEV const Token *
         if (localStatic) {
             Token spec = ts[skipQualifiers(ts, i)];
             d.lateStatic = typeQuery(spec.kind) || (spec.kind == Auto && records->version >= C23) ||
-                           (spec.alias && records->aliases[spec.alias - 1].extent == DeferredBound);
+                           (spec.alias && typeAlias(records, spec.alias - 1).extent == DeferredBound);
         }
         d.spec.type = readBase(records, ts, i, d.spec.extent, d.lateStatic ? IntType : None);
         if (attributeStart(ts[i].kind)) {
@@ -215,7 +215,7 @@ MC_NOINLINE inline Diagnostic readHeader(DEV const uchar *src, DEV const Token *
         // Functions and objects share the ordinary namespace with typedefs and enumerators.
         uint conflict = aliasAt(records, src, ts, ts[f.name], None - 1);
         if (conflict) {
-            Alias a = records->aliases[conflict - 1];
+            Alias a = typeAlias(records, conflict - 1);
             return issue(ts[a.name > f.name ? a.name : f.name], a.type == None ? EnumConflict : AliasConflict);
         }
     }
@@ -226,7 +226,7 @@ MC_NOINLINE inline Diagnostic readHeader(DEV const uchar *src, DEV const Token *
             return issue(ts[i], BadType);
         uint name = f.name, local = f.local, block = f.block;
         Attributes attrs = f.attrs;
-        f = records->callbacks[tagIndex(f.type)];
+        f = callbackSignature(records, tagIndex(f.type));
         f.attrs = attrs;
         f.name = name;
         f.local = local;

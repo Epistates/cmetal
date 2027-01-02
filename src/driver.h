@@ -37,6 +37,15 @@ static_assert(sizeof(WorkGrid) == 7 * sizeof(uint));
 // fits without a scheduling pass or an indirect argument fetch.
 inline bool compactJobs(Offsets total) { return total.chunk * WorkersPerChunk > 128; }
 
+// The indirect lists can stride over excess jobs. For batches of short
+// files give each declaration walker one slot and reuse it in the body
+// passes. A direct grid must keep one slot per lane.
+inline uint parserSlots(Offsets total, uint files) {
+    static_assert(MaxBatchFiles <= MaxParsers);
+    if (compactJobs(total) && total.chunk == files) return files;
+    return std::min(total.chunk * WorkersPerChunk, uint(MaxParsers));
+}
+
 struct CodeOptions {
     uint optimize = 1;
     bool inlineLeaves = true, jumpTables = true, siblingCalls = true, hidden = false;
@@ -148,8 +157,10 @@ struct Arena {
     uint allocations = 0;
     size_t bytes = 0, reused = 0;
     size_t symbolPeak = 0, tablePeak = 0;
-    struct SymbolHint { uint size, count; };
-    SymbolHint priorSymbols[MaxBatchFiles] = {};
+    // Reuse estimates at the same position for inputs with the same length.
+    // Keep the largest group off the stack.
+    struct Capacity { uint size, symbols, pages; };
+    std::vector<Capacity> capacity;
 
     template<class T>
     void ensure(id<MTLDevice> device, Buffer<T> &buf, uint count) {
@@ -158,8 +169,7 @@ struct Arena {
     }
 
     Offsets prepare(id<MTLDevice> device, const CompilerInput *sources, uint count, const CodeOptions &code,
-                    const DebugInputs &debug, size_t first, Buffer<uchar> *expanded, uint cursor,
-                    const uint *symbolSlots) {
+                    const DebugInputs &debug, size_t first, Buffer<uchar> *expanded, uint cursor) {
         bytes = 0;
         ensure(device, files, count);
         Offsets total = {};
@@ -172,7 +182,7 @@ struct Arena {
             File &f = files.data[i];
             f = File{};
             f.unit.size = n;
-            f.unit.symbolCapacity = symbolSlots[i];
+            f.unit.symbolCapacity = capacity[i].symbols;
             f.unit.allowPointerSign = code.allowPointerSign;
             f.unit.gnu = code.gnu;
             f.unit.version = code.version;
@@ -188,6 +198,8 @@ struct Arena {
                 f.unit.debugBudget = debugBudget(f.sources, n);
             }
             f.base = total;
+            f.typePages = capacity[i].pages;
+            total.types += 1 + f.typePages;
             if (expanded && sources[i].offset != None) {
                 f.textBase = sources[i].offset;
                 if (size_t(f.textBase) + n >= expanded->capacity ||
@@ -223,7 +235,14 @@ struct Arena {
         ensure(device, headers, std::max(total.chunk, slots));
         ensure(device, grids, JobKinds);
         ensure(device, symbols, total.symbol);
-        ensure(device, records, count);
+        ensure(device, records, total.types);
+        if (!device) {
+            for (uint i = 0; i < count; ++i) {
+                Records *r = records.data + files.data[i].base.types;
+                r->activate(capacity[i].pages);
+                for (uint j = 1; j <= capacity[i].pages; ++j) r[j].activate(0);
+            }
+        }
         ensure(device, table, total.table);
         ensure(device, bodies, total.symbol);
         ensure(device, names, std::max(1u, uint(debug.names.size())));
@@ -298,7 +317,7 @@ struct Arena {
         ensure(device, code, total.code);
         ensure(device, relocs, slots);
         ensure(device, initials, slots);
-        uint parsers = std::min(total.chunk * WorkersPerChunk, uint(MaxParsers));
+        uint parsers = parserSlots(total, count);
         if (device) {
             // initializeObjects is the final reader of parser scratch.
             // After its buffer barrier, markDefinitions can reuse the
@@ -737,7 +756,7 @@ class Compiler {
     void schedule(Offsets total, uint files, Buffer<uint> &jobs) {
         Arena &a = arena;
         uint workers = total.chunk * WorkersPerChunk;
-        uint parsers = std::min(workers, uint(MaxParsers));
+        uint parsers = parserSlots(total, files);
         WorkGrid *grids = a.grids.data;
         if (!device || !compactJobs(total)) {
             jobs.data = a.owners.data;
@@ -1523,16 +1542,20 @@ public:
         // A list of short names can introduce a symbol every two bytes.
         // Reserve smaller slices for typical inputs. Every insertion
         // checks its own slice, so even a miss cannot touch another file.
-        // Keep the CPU verifier on independent worst-case allocations.
-        uint slots[MaxBatchFiles];
+        // Start with one type page per 4 KiB. A dense file can request
+        // the full table independently of symbol growth. The CPU verifier
+        // always uses full capacities, regardless of the input history.
+        if (a.capacity.size() < count) a.capacity.resize(count);
         uint conservative = 0;
         for (uint i = 0; i < count; ++i) {
             uint n = uint(sources[i].size());
             uint bound = symbolLimit(n);
             conservative += bound;
-            auto prior = a.priorSymbols[i];
-            uint estimate = std::max(32 + n / 16, prior.size == n ? prior.count : 0u);
-            slots[i] = verifyReference ? bound : std::min(estimate, bound);
+            auto &plan = a.capacity[i];
+            uint symbols = std::max(32 + n / 16, plan.size == n ? plan.symbols : 0u);
+            uint pages = std::max(1 + n / 4096, plan.size == n ? plan.pages : 0u);
+            plan = {n, verifyReference ? bound : std::min(symbols, bound),
+                    verifyReference ? uint(MaxTypePages) : std::min(pages, uint(MaxTypePages))};
         }
         if (device) {
             // Include lists are copied before preprocess returns. Expanded
@@ -1547,9 +1570,10 @@ public:
         auto &sourceBuffer = expanded ? *expanded : a.src;
         Offsets total = {};
         double gpu = 0;
-        uint retries = 0, jobs[JobKinds] = {}, scheduled = 0, cpuLanes = 1;
+        uint retries = 0, symbolRetries = 0, typeRetries = 0;
+        uint jobs[JobKinds] = {}, scheduled = 0, cpuLanes = 1;
         for (;;) {
-            total = a.prepare(device, sources, count, code, debug, first, expanded, cursor, slots);
+            total = a.prepare(device, sources, count, code, debug, first, expanded, cursor);
             bool split = false;
             if (!device && !verifyReference) {
                 // Extra barriers only pay for themselves on large files.
@@ -1571,21 +1595,31 @@ public:
                     scheduled += g.groups * g.width * (k == FunctionJobs ? 2 + uint(code.debug) + uint(code.optimize >= 2) : 1);
                 }
             }
-            bool grow = false;
+            bool growSymbols = false, growTypes = false;
             for (uint i = 0; i < count; ++i) {
-                const Unit &u = a.files.data[i].unit;
+                const File &file = a.files.data[i];
+                const Unit &u = file.unit;
+                auto &plan = a.capacity[i];
                 uint bound = symbolLimit(u.size);
-                if (u.diag.error == TooManySymbols && slots[i] < bound) {
-                    slots[i] = bound;
-                    grow = true;
-                } else a.priorSymbols[i] = {u.size, u.symbols};
+                if (u.diag.error == TooManySymbols && plan.symbols < bound) {
+                    plan.symbols = bound;
+                    growSymbols = true;
+                }
+                if (u.diag.error && plan.pages < MaxTypePages && a.records.data[file.base.types].overflow) {
+                    plan.pages = MaxTypePages;
+                    growTypes = true;
+                }
             }
-            if (!grow) break;
+            if (!growSymbols && !growTypes) break;
+            symbolRetries += growSymbols;
+            typeRetries += growTypes;
             // Retry before exposing diagnostics or views of the output.
             // The token and declaration passes modify their inputs in
             // place. Regenerate them from the unchanged source bytes.
             ++counts.retries;
-            if (++retries > 1) throw std::runtime_error("inconsistent symbol capacity");
+            // Either table may fill first. Each reaches its maximum
+            // on its first retry, and the second kind can then fill.
+            if (++retries > 2) throw std::runtime_error("inconsistent compiler capacity");
         }
         allocations += a.allocations;
         if (checkPrefixes) verifyPrefixes(sources, sourceBuffer, count);
@@ -1597,6 +1631,7 @@ public:
         for (uint i = 0; i < count; ++i) {
             const File &file = a.files.data[i];
             Unit u = file.unit;
+            a.capacity[i].symbols = u.symbols;
             results[i].unit = u;
             if (u.diag.error) continue;
             if (!u.objectSize || u.objectSize > objectCapacity(u)
@@ -1636,7 +1671,9 @@ public:
             size_t saved = (a.symbolPeak - a.symbols.capacity) * (sizeof(Symbol) + sizeof(Body))
                          + (a.tablePeak - a.table.capacity) * sizeof(uint);
             std::fprintf(profile, " | %u symbol slots of %u, %zu symbol bytes avoided, symbol retries %u",
-                         total.symbol, conservative, saved, retries);
+                         total.symbol, conservative, saved, symbolRetries);
+            std::fprintf(profile, " | %u type pages of %u, type retries %u",
+                         total.types - count, count * MaxTypePages, typeRetries);
             if (total.block) std::fprintf(profile, " | %u lexical blocks", total.block);
             if (device && compactJobs(total)) {
                 uint workers = total.chunk * WorkersPerChunk;

@@ -124,12 +124,12 @@ struct CustomSection {
 // initializers and relocations use compact source offsets. The actual
 // source text can still live in the preprocessor's larger output slices.
 struct Offsets {
-    uint source, chunk, block, symbol, table, ir, code, object, scheduler;
+    uint source, chunk, block, symbol, table, ir, code, object, scheduler, types;
 };
 struct File {
     Unit unit;
     Offsets base;
-    uint textBase, blockCount;
+    uint textBase, blockCount, typePages;
     uint optimize, inlineLeaves, jumpTables, siblingCalls;
     CustomSection sections[MaxCustomSections];
     SourceIndex sources;

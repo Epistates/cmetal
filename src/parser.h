@@ -245,7 +245,7 @@ struct Parser {
     // worker knows which later ordinary declarations are still live.
     bool visibleBinding(uint at, uint local) const {
         uint id = ts[at].alias ? ts[at].alias : ts[at].high;
-        return id && (local == None || records->aliases[id - 1].name > scratch->locals[local].name);
+        return id && (local == None || typeAlias(records, id - 1).name > scratch->locals[local].name);
     }
     // A local hiding a binding has the same candidate ID on its own
     // declarator. Test IDs directly when no variable lookup is needed.
@@ -343,7 +343,7 @@ struct Parser {
     }
     Row rowInfo(uint type) const {
         uint id = tagIndex(type);
-        if (id < records->rowCount) return records->rows[id];
+        if (id < records->rowCount) return records->work.rows[id];
         if (id - MaxRows < localRows) return scratch->rows[id - MaxRows];
         return Row{};
     }
@@ -370,7 +370,7 @@ struct Parser {
             return id;
         }
         if (flexibleRecord(records, type)) { fail(BadFlexible); return type; }
-        uint index = findRow(records->rows, records->rowCount, type, extent);
+        uint index = findRow(records->work.rows, records->rowCount, type, extent);
         if (index < records->rowCount) return rowId(index, type);
         index = findRow(scratch->rows, localRows, type, extent);
         if (index == localRows) {
@@ -686,7 +686,7 @@ struct Parser {
             vectorOperation(VSplat, at, type);
         }
         vectorOperation(k, slot, type);
-        if (comparison(k)) type = records->vectors[objectSize(type) == 16][comparisonLane(records, lane)];
+        if (comparison(k)) type = records->work.vectors[objectSize(type) == 16][comparisonLane(records, lane)];
         scratch->values[slot] = Expr{type, None, 0};
         --depth;
     }
@@ -708,9 +708,9 @@ struct Parser {
         }
         uint vector = type, count = vectorCount(k);
         if (count > 1) {
-            Record group = records->tags[tagIndex(type)];
+            Record group = recordTag(records, tagIndex(type));
             if (shortVector(type) || group.isUnion || group.count != 1) { fail(BadType); return; }
-            Field field = records->fields[group.first];
+            Field field = recordField(records, group.first);
             vector = field.type;
             if (!shortVector(vector) || field.offset || field.extent != count ||
                 objectSize(vector) * count != group.bytes || group.alignment != objectSize(vector)) {
@@ -738,7 +738,7 @@ struct Parser {
         if (depth != at + count) { fail(Arity); return; }
         uint type = (arg & ~TypeMask) | (vectorCount(k) > 1 ? RecordType : VectorType);
         if (vectorMemory(k)) {
-            uint v = shortVector(type) ? type : records->fields[records->tags[tagIndex(type)].first].type;
+            uint v = shortVector(type) ? type : recordField(records, recordTag(records, tagIndex(type)).first).type;
             uint ptr = (vectorLane(records, v) | (vectorWrite(k) ? 0 : ConstQual)) + Pointer;
             if (!assignable(ptr, typeAt(at))) { fail(BadPointer); return; }
             if (count == 2 && signatureType(typeAt(at + 1)) != type) { fail(BadType); return; }
@@ -753,8 +753,8 @@ struct Parser {
         }
         uint lane = vectorLane(records, type);
         bool quad = objectSize(type) == 16;
-        uint mask = records->vectors[quad][signedLane(lane) | 1];
-        uint small = records->vectors[0][lane];
+        uint mask = records->work.vectors[quad][signedLane(lane) | 1];
+        uint small = records->work.vectors[0][lane];
         uint out = type;
         if (k == VStore || k == VLoad) {
             uint ptr = (lane | (k == VLoad ? ConstQual : 0)) + Pointer;
@@ -766,13 +766,13 @@ struct Parser {
         } else if (k == VSplat) convert(at, lane);
         else {
             if (k == VHigh || k == VLow) out = small;
-            if (longVector(k)) out = records->vectors[1][resizedLane(lane, true)];
-            if (narrowVector(k)) out = records->vectors[0][resizedLane(lane, false) | uint(k == VQUnsigned)];
+            if (longVector(k)) out = records->work.vectors[1][resizedLane(lane, true)];
+            if (narrowVector(k)) out = records->work.vectors[0][resizedLane(lane, false) | uint(k == VQUnsigned)];
             if (comparison(k) || k == VTest) out = mask;
             if (!out) { fail(BadType); return; }
             for (uint j = 0; j < count; ++j) {
                 uint expected = k == VJoin ? small : k == VSelect && !j ? mask :
-                                k == VShift && j ? records->vectors[quad][signedLane(lane)] : type;
+                                k == VShift && j ? records->work.vectors[quad][signedLane(lane)] : type;
                 if (!expected || signatureType(typeAt(at + j)) != expected) { fail(BadType); return; }
             }
         }
@@ -866,7 +866,7 @@ struct Parser {
             scratch->values[depth++] = lhs;
             if (heldValues + depth > result.temps) result.temps = heldValues + depth;
         } else if (record(lhs.type)) {
-            if (k != '=' || records->tags[tagIndex(lhs.type)].hasConst) { fail(BadLvalue); return; }
+            if (k != '=' || recordTag(records, tagIndex(lhs.type)).hasConst) { fail(BadLvalue); return; }
         } else if (k == '=') {
             --result.ops;
             if (lhs.place != Indirect && !bitPlace(lhs.place)) --depth;
@@ -1145,7 +1145,7 @@ struct Parser {
     // their result buffers and argument copies separate until the next one.
     void callStorage(REF uint &used, uint bytes, uint type) {
         if (result.diag.error) return;
-        if (record(type) && records->tags[tagIndex(type)].alignment > 8) {
+        if (record(type) && recordTag(records, tagIndex(type)).alignment > 8) {
             result.wideStack = 1;
             used = alignTo(used, 16);
         }
@@ -2063,8 +2063,8 @@ struct Parser {
             bool designated = kind() == '.' || kind() == '[';
             while (scratch->aggregates[level - 1].implicit) {
                 InitFrame nested = scratch->aggregates[level - 1];
-                uint total = nested.extent ? nested.extent : records->tags[tagIndex(nested.type)].count;
-                if (!nested.extent && records->tags[tagIndex(nested.type)].isUnion) total = 1;
+                uint total = nested.extent ? nested.extent : recordTag(records, tagIndex(nested.type)).count;
+                if (!nested.extent && recordTag(records, tagIndex(nested.type)).isUnion) total = 1;
                 if (!designated && kind() != '}' && nested.count < total) break;
                 --level;
             }
@@ -2109,7 +2109,7 @@ struct Parser {
                     item.offset += n * stride;
                     if (row(item.type)) unpackRow(item.type, item.extent);
                 } else if (record(frame.type)) {
-                    Record tag = records->tags[tagIndex(frame.type)];
+                    Record tag = recordTag(records, tagIndex(frame.type));
                     if (tag.isUnion && !designated && n) { fail(ArrayInit); return false; }
                     if (designated) {
                         if (!take('.') || kind() != Ident) { fail(BadDesignator); return false; }
@@ -2117,9 +2117,9 @@ struct Parser {
                         if (id == None) { fail(UnknownField); return false; }
                         // Descend through the real anonymous subobjects one
                         // at a time, retaining the designator until its leaf.
-                        while (id < tag.first) id = records->fields[id].outer;
+                        while (id < tag.first) id = recordField(records, id).outer;
                         n = id - tag.first;
-                        if (records->fields[id].name == None) --i;
+                        if (recordField(records, id).name == None) --i;
                         else ++i;
                     }
                     if (n >= tag.count) { fail(ArrayInit); return false; }
@@ -2131,7 +2131,7 @@ struct Parser {
                         else markBytes(root, frame.offset, tag.bytes, false);
                     }
                     if (result.diag.error) return false;
-                    Field field = records->fields[tag.first + n];
+                    Field field = recordField(records, tag.first + n);
                     if (field.extent == None) { fail(BadFlexible); return false; }
                     anonymous = field.name == None && !shortVector(frame.type);
                     item.type = field.type;
@@ -2639,7 +2639,7 @@ struct Parser {
         if (i != close || result.diag.error) { fail(BadTypeOf); return; }
         if (ts[start].kind == TypeOfUnqual) type = genericControl(type);
         if (fileTypes && baseType(type) == FunctionSymbol) {
-            if (records->callbackCount == MaxCallbacks) { fail(CallbackLimit); return; }
+            if (!fileTypes->fits(records->callbackCount + 1, PageCallbacks)) { fail(CallbackLimit); return; }
             uint id = fileTypes->callbackCount++;
             // The query describes a prototype. Never copy a definition's
             // code range, linkage or parameter bindings to a new symbol.
@@ -2650,7 +2650,7 @@ struct Parser {
             signature.type = fn.type;
             signature.stride = fn.stride;
             for (uint j = 0; j < fn.arity; ++j) signature.types[j] = fn.types[j];
-            fileTypes->callbacks[id] = signature;
+            callbackSignature(fileTypes, id) = signature;
             type = callbackType(id) - (functionType(type) ? Pointer : 0u);
         }
         // A parenthesized pointer name following a query has no known
@@ -3149,7 +3149,7 @@ struct Parser {
         Frame frame = scratch->frames[frames - 1];
         uint start = frames == 1 ? 0 : frame.saved;
         uint binding = ts[i].alias ? ts[i].alias : ts[i].high;
-        if (binding && records->aliases[binding - 1].name >= frame.start) {
+        if (binding && typeAlias(records, binding - 1).name >= frame.start) {
             fail(ts[i].alias ? AliasConflict : EnumConflict);
             return false;
         }
@@ -3275,8 +3275,8 @@ struct Parser {
                 if (!id || variable || value == None) { fail(BadTypedef); return; }
                 uint size = 0;
                 if (row(value)) unpackRow(value, size);
-                fileTypes->aliases[id - 1].type = value;
-                fileTypes->aliases[id - 1].extent = size;
+                typeAlias(fileTypes, id - 1).type = value;
+                typeAlias(fileTypes, id - 1).extent = size;
                 continue;
             }
             if (!variable && !ts[at].high) continue;

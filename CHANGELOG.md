@@ -10,6 +10,7 @@
 - Fix argument reuse in expanded inline calls when a parameter appears again after a binary operation.
 - Scan normalized lines and copy independent output ranges in parallel on Metal. Copy short lines directly and expand single token object macros in place. Preserve macro order and the physical origin of every byte.
 - Parallelize more of declaration indexing and object layout on Metal. Add SIMD scanning and work sharing on the CPU, including large individual files. Use `CMETAL_CPU_JOBS` to limit CPU workers.
+- Size type tables per source file and share parser scratch across successive jobs in batches of short files. Report table usage and retries in `--stats`.
 - Make the [static SDK library](docs/sdk.md#build-the-sdk) independent of object timestamps and owner IDs.
 - Extend checks for mixed compiler builds, custom sections, freestanding guests and host applications with both external and embedded Metal libraries.
 
