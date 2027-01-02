@@ -1,6 +1,9 @@
 #pragma once
 #include "core.h"
 #include "floating.h"
+#ifndef __METAL_VERSION__
+#include <cstring>
+#endif
 
 namespace mc {
 
@@ -137,18 +140,46 @@ inline uint step(REF uint &state, DEV const uchar *s, uint remaining, uint versi
     }
 }
 
+inline uint transition(DEV const Unit *u, DEV const uchar *src, uint begin, uint end, uint state,
+                       DEV uchar *kinds = nullptr) {
+    uint count = 0, delta = ChunkSize;
+    for (uint i = begin; i < end; ++i) {
+        uint k = step(state, src + i, u->size - i, u->version);
+#ifndef __METAL_VERSION__
+        if (kinds) std::memcpy(kinds + (i - begin) * sizeof(uint), &k, sizeof(k));
+#endif
+        count += k != 0;
+        delta += int(k == '{') - int(k == '}');
+    }
+    return (delta << 16) | (count << 8) | state;
+}
+
 inline void summarize(DEV const Unit *u, DEV const uchar *src, DEV Chunk *chunks, uint id) {
     uint begin = id * ChunkSize;
     uint end = begin + ChunkSize < u->size ? begin + ChunkSize : u->size;
+    // After a few bytes many entry states have converged. Compute each
+    // distinct suffix once, keeping the prefix counts for each entry.
+    uint split = begin + 4 < end ? begin + 4 : end;
+    uint head[States], tail[States], pending = 0;
+    static_assert(States <= 32 && ChunkSize < 256, "packed lexical transition bounds");
     for (uint entry = 0; entry < States; ++entry) {
-        uint state = entry, count = 0;
-        uint delta = ChunkSize;
-        for (uint i = begin; i < end; ++i) {
-            uint k = step(state, src + i, u->size - i, u->version);
-            count += k != 0;
-            delta += int(k == '{') - int(k == '}');
-        }
-        chunks[id].transition[entry] = (delta << 16) | (count << 8) | state;
+        head[entry] = transition(u, src, begin, split, entry);
+        pending |= 1u << (head[entry] & 255);
+    }
+    while (pending) {
+#ifdef __METAL_VERSION__
+        uint state = metal::ctz(pending);
+#else
+        uint state = __builtin_ctz(pending);
+#endif
+        tail[state] = transition(u, src, split, end, state);
+        pending &= pending - 1;
+    }
+    for (uint entry = 0; entry < States; ++entry) {
+        // Drop the intermediate state and one copy of the brace bias.
+        // The combined token count fits in eight bits, so it cannot carry.
+        uint t = head[entry];
+        chunks[id].transition[entry] = (t & ~255u) + tail[t & 255] - (ChunkSize << 16);
     }
 }
 
@@ -192,17 +223,8 @@ inline LexCursor scanRange(DEV Chunk *chunks, uint n, LexCursor pos) {
     return pos;
 }
 
-inline void prefix(DEV Unit *u, DEV Chunk *chunks, DEV LexBlock *blocks, uint n) {
+inline void finishPrefix(DEV Unit *u, LexCursor pos) {
     if (!u->size) { u->diag = Diagnostic{EmptyUnit, 0}; return; }
-    LexCursor pos = {Plain, 0, 0};
-    if (!n) pos = scanRange(chunks, chunksFor(u->size), pos);
-    for (uint i = 0; i < n; ++i) {
-        blocks[i].start = pos;
-        LexCursor next = blocks[i].exits[pos.state];
-        pos.state = next.state;
-        pos.count += next.count;
-        pos.depth += next.depth;
-    }
     uint state = pos.state;
     u->tokens = pos.count;
     if (state == Block || state == Star || state == OpenBlock)
@@ -212,6 +234,36 @@ inline void prefix(DEV Unit *u, DEV Chunk *chunks, DEV LexBlock *blocks, uint n)
     if (state == StringBody || state == StringEscape)
         u->diag = Diagnostic{BadString, u->size};
 }
+
+inline void prefix(DEV Unit *u, DEV Chunk *chunks, DEV LexBlock *blocks, uint n) {
+    LexCursor pos = {Plain, 0, 0};
+    if (!n) pos = scanRange(chunks, chunksFor(u->size), pos);
+    for (uint i = 0; i < n; ++i) {
+        blocks[i].start = pos;
+        LexCursor next = blocks[i].exits[pos.state];
+        pos.state = next.state;
+        pos.count += next.count;
+        pos.depth += next.depth;
+    }
+    finishPrefix(u, pos);
+}
+
+#ifndef __METAL_VERSION__
+// The CPU knows each chunk's incoming state. When scratch is available,
+// retain the result of step for each byte until token emission.
+template<class Group = uint[ChunkSize]>
+inline void serialPrefix(Unit *u, const uchar *src, Chunk *chunks, Group *scratch = nullptr) {
+    static_assert(sizeof(Group) >= ChunkSize * sizeof(uint));
+    LexCursor pos = {Plain, 0, 0};
+    for (uint begin = 0; begin < u->size; begin += ChunkSize, ++chunks) {
+        uint end = begin + ChunkSize < u->size ? begin + ChunkSize : u->size;
+        auto *kinds = scratch ? reinterpret_cast<uchar *>(scratch++) : nullptr;
+        chunks->transition[pos.state] = transition(u, src, begin, end, pos.state, kinds);
+        pos = scanRange(chunks, 1, pos);
+    }
+    finishPrefix(u, pos);
+}
+#endif
 
 inline bool matches(DEV const uchar *s, uint length, LIT char *literal) {
     for (uint i = 0; i < length; ++i)
@@ -620,7 +672,7 @@ inline Token lexString(DEV const uchar *src, uint pos, uint size, uint type) {
 }
 
 inline void tokenize(DEV const Unit *u, DEV const uchar *src, DEV Chunk *chunks,
-                     DEV Token *tokens, uint id) {
+                     DEV Token *tokens, uint id, DEV const uchar *kinds = nullptr) {
     uint begin = id * ChunkSize;
     uint end = begin + ChunkSize < u->size ? begin + ChunkSize : u->size;
     if (u->diag.error) return;
@@ -628,7 +680,12 @@ inline void tokenize(DEV const Unit *u, DEV const uchar *src, DEV Chunk *chunks,
     int depth = 0, lowest = 0;
     uint flags = 0;
     for (uint i = begin; i < end; ++i) {
-        uint kind = step(state, src + i, u->size - i, u->version);
+        uint kind;
+#ifndef __METAL_VERSION__
+        if (kinds) std::memcpy(&kind, kinds + (i - begin) * sizeof(uint), sizeof(kind));
+        else
+#endif
+            kind = step(state, src + i, u->size - i, u->version);
         if (!kind) continue;
         Token t = {kind, i, 0, 0, 0, 0};
         if (kind == Ident || kind == Number) t = lexWord(src, i, kind, u->version);

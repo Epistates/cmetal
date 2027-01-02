@@ -145,6 +145,81 @@ def boundaries():
     print("ok   all 128 chunk alignments, long identifiers, dense headers and mutual recursion")
 
 
+def declaration_headers():
+    # Move every declaration across every chunk boundary. Mix more headers
+    # than the cache can hold with prototypes, groups and block statics that
+    # depend on earlier declarations.
+    prototypes = "".join(f"int p{i}();" for i in range(28))
+    body = prototypes + """
+        int p0(void){return 1;} int left=4,right=6;
+        int add(int,int); int twice(int x){static int n=3;return x+x+n;}
+        int add(int x,int y){return x+y;} int call(int f(int),int x){return f(x);}
+        int main(void){return call(twice,add(left,right))!=23 || p0()!=1;}
+    """
+    files = [source(f"headers-{i}.c", " " * i + body) for i in range(128)]
+    run(*CC, "--batch-size", "64", "-O2", "-c", *files)
+    objects = [f.with_suffix(".o") for f in files]
+    expected = objects[0].read_bytes()
+    assert expected and all(obj.read_bytes() == expected for obj in objects)
+    run(*CLANG, objects[-1], "-o", "headers")
+    run("./headers")
+
+    # The token-sized backend of a sparse file can have less than one
+    # extra declaration slot per chunk. No declaration may be dropped.
+    sparse = source("sparse-headers.c", " " * (1 << 20) + body)
+    run(*CC, "-O2", "-c", sparse)
+    assert sparse.with_suffix(".o").read_bytes() == expected
+
+    for n, bad, message in (
+        (0, "int f(void){return 0;}int f(void){return 1;}", "duplicate function definition"),
+        (6, "int f(int);int f(void);", "conflicting function declarations"),
+        (11, "int f(int);int f(double);", "conflicting function declarations"),
+    ):
+        files[n].write_text("int z();" * n + bad)
+        error = run(*CC, "-O2", "-c", files[n], fails=True).stderr
+        assert message in error, error
+        assert objects[n].read_bytes() == expected
+    print("ok   cached and ordered headers at every chunk alignment, sparse input and redeclarations")
+
+
+def routine_layout():
+    # Compare a single large file with the same file inside a batch. The
+    # first grid may use a SIMD prefix. The second always lays out in order.
+    # Vary string lengths and local/export positions across group boundaries.
+    units = []
+    for n in (31, 32, 33, 63, 64, 65, 257, 1025):
+        definitions = []
+        for i in range(n):
+            storage = "static " if n != 65 and i % 5 == 1 else ""
+            name = "f" + "n" * (i % 23) + f"_{n}_{i}"
+            definitions.append(f"{storage}int {name}(int x){{return x+{i};}}")
+        units.append(source(f"layout-{n}.c", " " * 16384 + "\n".join(definitions)))
+
+    # A disqualifying property can first appear in the last lane or
+    # the last group. Check both the general layout and its diagnostics.
+    prefix = " " * 16384 + "".join(f"int a{i}(int n){{return n+{i};}}" for i in range(95))
+    for j, end in enumerate((
+        "int last(int n){return a0(n)+1;}",
+        "const char *last(void){return __func__;}",
+        "int last = 42;",
+        "int last(void) __attribute__((weak)); int last(void){return 1;}",
+    )):
+        units.append(source(f"layout-other-{j}.c", prefix + end))
+
+    for opts in (("-O0",), ("-O2",), ("-O1", "-g")):
+        run(*CC, *opts, "--batch-size", "64", "-c", *units)
+        expected = [p.with_suffix(".o").read_bytes() for p in units]
+        run(*CC, *opts, "--batch-size", "1", "-c", *units)
+        for p, obj in zip(units, expected):
+            assert obj and p.with_suffix(".o").read_bytes() == obj, (opts, p)
+    saved = units[-1].with_suffix(".o").read_bytes()
+    units[-1].write_text(prefix + "int last(void){return unknown_name;}")
+    error = run(*CC, "-c", units[-1], fails=True).stderr
+    assert "unknown variable" in error, error
+    assert units[-1].with_suffix(".o").read_bytes() == saved
+    print("ok   mixed local and exported functions, partial groups and fallback object layouts")
+
+
 def batches():
     # Reuse the same private name in all files. End a line comment exactly
     # at EOF so a missing sentinel could swallow the following input.
@@ -185,6 +260,78 @@ int unit{i}(int x) {{ return shared(x) * 3; }} // EOF"""
     print("ok   unequal batches, buffer growth and reuse, dense symbols and byte-budget splits")
 
 
+def cpu_file_workers():
+    if MODE != "--cpu":
+        return
+
+    # More files than worker slots, each with the same private names.
+    # Include uneven slices and a dense file that forces a full retry.
+    files = []
+    for i in range(17):
+        padding = " " * (4096 + (i * 3209) % 12288)
+        files.append(source(f"lane{i}.c", padding + f"""
+struct Pair {{ int lo, hi; }};
+static struct Pair p = {{ {i}, {i + 1} }};
+static int helper(int x) {{ return x ? p.lo + x : p.hi; }}
+int entry{i}(int x) {{ return helper(x) + {i}; }}
+"""))
+    files.insert(5, source("dense-lane.c", "int " + ",".join(f"a{n}" for n in range(512)) + ";\n"
+                           "int end(void) { return a511; }\n"))
+    objects = [p.with_suffix(".o") for p in files]
+    flags = ["-g", "-O2", "-c"]
+    log = run(*CC, *flags, "--stats", *files).stderr
+    assert "8 CPU worker slots" in log and "symbol retries 1" in log and " ms " not in log, log
+    expected = [obj.replace(obj.with_suffix(".batch")).read_bytes() for obj in objects]
+    run(*CC, *flags, "--batch-size", "1", *files)
+    assert [obj.replace(obj.with_suffix(".serial")).read_bytes() for obj in objects] == expected
+    log = run(*CC, *flags, "--profile", "--repeat", "3", *reversed(files)).stderr
+    assert log.count(" ms CPU") == log.count(" ms wall") == 3 and " ms GPU" not in log, log
+    assert [obj.read_bytes() for obj in objects] == expected
+
+    # Parallel work must still diagnose the first bad input and leave
+    # earlier output files untouched.
+    files[3].write_text("int fail(void) { return missing; }")
+    files[-1].write_text("int later(void) { /*")
+    error = run(*CC, *flags, *files, fails=True).stderr
+    assert "lane3.c:" in error and "unknown variable" in error, error
+    assert [obj.read_bytes() for obj in objects] == expected
+    print("ok   CPU worker scratch, debug objects, retry, input order and error isolation")
+    cpu_preprocessor_workers()
+
+
+def cpu_preprocessor_workers():
+    # Roots can share one header, then must resume in separate output spans.
+    # Use macros that expand past the initial estimate for every root.
+    source("lane-macros.h", """#pragma once
+#define GEN(name, n) int name(int x) { int y = x * (n); return x > y ? y : x + (n); }
+""")
+    roots = []
+    for i in range(17):
+        body = '#include "lane-macros.h"\n' + "".join(
+            f"GEN(f{i}_{k},{k})\n" for k in range(180 + i))
+        roots.append(source(f"macro-lane{i}.c", body))
+    flags = ["-g", "-O2", "-c"]
+    objects = [p.with_suffix(".o") for p in roots]
+    report = run(*CC, *flags, "--stats", *roots).stderr
+    first = next(line for line in report.splitlines() if line.startswith("preprocess |"))
+    assert "CPU worker slots" in first and "16 header copies" in first, first
+    assert int(re.search(r"(\d+) output resumes", first)[1]) >= len(roots), first
+    expected = [p.replace(p.with_suffix(".batch")).read_bytes() for p in objects]
+    run(*CC, *flags, "--batch-size", "1", *roots)
+    assert [p.replace(p.with_suffix(".serial")).read_bytes() for p in objects] == expected
+    report = run(*CC, *flags, "--profile", "--repeat", "3", *reversed(roots)).stderr
+    assert report.count(" ms preprocessing") == report.count(" ms wall") == 3, report
+    assert report.count(" ms CPU") == 6 and " ms GPU" not in report, report
+    assert [p.read_bytes() for p in objects] == expected
+    for j in (7, 11):
+        with roots[j].open("a") as output:
+            output.write("#error bad_root\n")
+    error = run(*CC, *flags, *roots, fails=True).stderr
+    assert "macro-lane7.c:" in error and "bad_root" in error, error
+    assert [p.read_bytes() for p in objects] == expected
+    print("ok   CPU preprocessor workers, shared headers, growth and diagnostics")
+
+
 def batch_storage():
     # Each root's preprocessor state is dead before parsing starts. A
     # shared header, then a literal large enough to grow the workspace,
@@ -201,18 +348,18 @@ def batch_storage():
         assert len(shared) == 2 and shared[0] == shared[1] >= 64 * (1 << 20), log
         tokens = list(map(int, re.findall(r"(\d+) shared token bytes", log)))
         assert len(tokens) == 2 and tokens[0] == tokens[1] >= 4 * (1 << 20), log
-        plans = [tuple(map(int, row)) for row in re.findall(
-            r"(\d+) symbol slots of (\d+), (\d+) symbol bytes avoided, symbol retries (\d+)", log)]
-        assert len(plans) == 2
-        for slots, bound, saved, retries in plans:
-            assert slots * 4 < bound and saved > 0 and not retries, log
+    plans = [tuple(map(int, row)) for row in re.findall(
+        r"(\d+) symbol slots of (\d+), (\d+) symbol bytes avoided, symbol retries (\d+)", log)]
+    assert len(plans) == 2
+    for slots, bound, saved, retries in plans:
+        assert slots * 4 < bound and saved > 0 and not retries, log
     declarations = "".join(f"int entry{n}(void);\n" for n in range(64))
     checks = "".join(f"if(entry{n}()!={120+n})return 1;\n" for n in range(64))
     main = source("check-state.c", declarations + "int main(void){\n" + checks + "return 0;}\n")
     run(*CLANG, main, *(s.with_suffix(".o") for s in sources), "-o", "check-state")
     run("./check-state")
 
-    # A short name list exceeds the initial bound. On retry the GPU
+    # A short name list exceeds the initial bound. On retry the compiler
     # must preserve the earlier unit and move the following unit's base.
     def names(prefix, count):
         return "".join("int " + ",".join(f"{prefix}{j}" for j in range(at, min(at+96, count)))
@@ -224,8 +371,7 @@ def batch_storage():
     batch = [sources[3], packed, other, sources[-1]]
     flags = ["-g", "-O1", "--stats", "-c"]
     report = run(*CC, *flags, "--repeat", "2", *batch).stderr
-    if MODE == "--verify":
-        assert re.findall(r"symbol retries (\d+)", report) == ["1", "0"], report
+    assert re.findall(r"symbol retries (\d+)", report) == ["1", "0"], report
     objects = [s.with_suffix(".o") for s in batch]
     expected = [obj.read_bytes() for obj in objects]
     run(*CC, *flags, "--batch-size", "1", *reversed(batch))

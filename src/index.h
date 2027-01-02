@@ -15,14 +15,39 @@ struct Declaration {
     uint lateStatic; // the enclosing scope supplies the base type
 };
 
-// A chunk usually starts at most one declaration. Keep that full header
-// and just the token indices of additional declarations. Their parser
-// shares the ordered pass used for comma-separated declarators.
-enum : uint { BlockHeader = 1u << 31 };
+// Preserve every start, including headers that overflow the parsed slots.
+// The high bits distinguish block bindings and complete routines that
+// can be installed directly if their hash slot is still empty.
+enum : uint { BlockHeader = 1u << 31, ReadyHeader = 1u << 30 };
+static_assert(MaxSource < ReadyHeader, "token offsets must leave room for header flags");
 struct HeaderGroup {
     Declaration first;
     uint starts[HeadersPerChunk];
 };
+
+// Lowering does not use its code slice until indexing has finished.
+// Borrow it for additional independently parsed headers per chunk, even
+// when the backend was sized from exact token counts. Keep the original
+// ordered path for pending type queries and the CPU reference.
+struct ExtraHeaders {
+    DEV Declaration *base;
+    uint count;
+};
+
+inline ExtraHeaders extraHeaders(DEV const File &f, DEV const Records *records, DEV uint *code) {
+#ifdef __METAL_VERSION__
+    if (f.unit.diag.error || records->typeQueries) return {};
+    uint words = codeBound(f.unit.tokens, functionLimit(f.unit.size));
+    uint stride = uint(words * sizeof(uint) / sizeof(Declaration)) / chunksFor(f.unit.size);
+    if (stride)
+        return {reinterpret_cast<DEV Declaration *>(code + f.base.code), stride < 7 ? stride : 7u};
+#else
+    (void)f;
+    (void)records;
+    (void)code;
+#endif
+    return {};
+}
 
 // Both prototype parameters and separate parameter declarations apply
 // the same array and function adjustments after the declarator name.
@@ -322,8 +347,21 @@ inline bool blockPrototype(DEV const Records *r, DEV const Token *ts, uint at) {
     return functionType(type) || ts[i].kind == '(';
 }
 
+// An ordinary, complete routine declaration needs neither a deferred
+// parameter adjustment nor a group continuation. Only the ordered worker
+// can tell whether this name is new.
+inline bool readyFunction(REF const Declaration &d, DEV const Token *ts) {
+    REF const Symbol &f = d.fn;
+    return !d.diag.error && !d.lateStatic && !d.arrayParams && !d.callbackParams &&
+           !f.block && f.storage == Routine && !f.identifierList && !f.boundParams &&
+           !f.extent && !f.init && !f.attrs.flags && !f.attrs.section && !f.attrs.alias &&
+           !f.attrs.alignment.bytes && !f.attrs.alignment.standard &&
+           ts[f.name].kind == Ident && (f.begin || ts[f.end].kind == ';');
+}
+
 inline void discover(DEV const Unit *u, DEV const uchar *src, DEV Chunk *chunks,
-                     DEV const Token *ts, DEV HeaderGroup *decls, DEV uint *table, DEV const Records *records, uint id) {
+                     DEV const Token *ts, DEV HeaderGroup *decls, DEV uint *table, DEV const Records *records,
+                     ExtraHeaders extra, uint id) {
     if (u->diag.error) return;
     uint slots = tableSize(u->symbolCapacity);
     uint blocks = chunksFor(u->size);
@@ -357,16 +395,16 @@ inline void discover(DEV const Unit *u, DEV const uchar *src, DEV Chunk *chunks,
         // A semicolon may end a parameter declaration inside a file
         // header. Collect subsequent starts even if this candidate fails.
         decls[id].starts[count++] = i | (block ? BlockHeader : 0);
-        if (count > 1) continue;
-        if (ts[i].kind == Typedef) {
-            decls[id].first = Declaration{};
-            continue;
-        }
+        if (count > extra.count + 1) continue;
         Declaration d = {};
-        if (block) d.fn.block = i;
-        d.diag = readHeader(src, ts, chunks, records, i, u->tokens, true, d);
-        if (!d.diag.error) d.slot = bucket(src, ts[d.fn.name], slots);
-        decls[id].first = d;
+        if (ts[i].kind != Typedef) {
+            if (block) d.fn.block = i;
+            d.diag = readHeader(src, ts, chunks, records, i, u->tokens, true, d);
+            if (!d.diag.error) d.slot = bucket(src, ts[d.fn.name], slots);
+            if (extra.count && readyFunction(d, ts)) decls[id].starts[count - 1] |= ReadyHeader;
+        }
+        if (count == 1) decls[id].first = d;
+        else extra.base[id * extra.count + count - 2] = d;
     }
     chunks[id].headers = count;
 }
@@ -663,6 +701,17 @@ MC_NOINLINE inline void declarationBounds(DEV Unit *u, DEV const uchar *src, DEV
     }
 }
 
+inline void reserveFunction(DEV Unit *u, DEV Symbol &f, uint id, REF uint &owner) {
+    if (!f.begin) return;
+    owner = id;
+    f.irBase = u->irCapacity;
+    f.codeBase = u->codeCapacity;
+    u->irCapacity += irLimit(f);
+    u->codeCapacity += codeLimit(f);
+    ++u->definitions;
+    u->localCount += f.local;
+}
+
 MC_NOINLINE inline void mergeDeclaration(DEV Unit *u, DEV const uchar *src, DEV Token *ts,
         DEV Symbol *fs, DEV uint *table, DEV Records *records, REF Symbol &f,
         uint slot, uint slots, uint binding, REF uint &owner) {
@@ -765,17 +814,9 @@ MC_NOINLINE inline void mergeDeclaration(DEV Unit *u, DEV const uchar *src, DEV 
         f.inlineOnly = fs[id].inlineOnly;
         if (fs[id].begin) { u->diag = issue(name, DuplicateFunction); return; }
     }
-    if (f.begin) {
-        if (f.end - codeStart(f) > MaxBody) { u->diag = issue(ts[f.name], LargeFunction); return; }
-        owner = id;
-        f.irBase = u->irCapacity;
-        f.codeBase = u->codeCapacity;
-        u->irCapacity += irLimit(f);
-        u->codeCapacity += codeLimit(f);
-        ++u->definitions;
-        u->localCount += f.local;
-    }
+    if (f.begin && f.end - codeStart(f) > MaxBody) { u->diag = issue(ts[f.name], LargeFunction); return; }
     fs[id] = f;
+    reserveFunction(u, fs[id], id, owner);
 }
 
 MC_NOINLINE inline void bindBuiltins(DEV Unit *u, DEV const uchar *src, DEV const Chunk *chunks,
@@ -815,7 +856,8 @@ MC_NOINLINE inline void bindBuiltins(DEV Unit *u, DEV const uchar *src, DEV cons
 inline void declarations(DEV Unit *u, DEV const uchar *src, DEV const Chunk *chunks,
                          DEV Token *ts, DEV Symbol *fs, DEV uint *table,
                          DEV const HeaderGroup *decls, DEV Records *records, DEV Scratch *scratch,
-                         DEV Initial *initials, DEV CustomSection *sections, DEV Op *ir) {
+                         DEV Initial *initials, DEV CustomSection *sections, DEV Op *ir,
+                         ExtraHeaders extra) {
     if (u->diag.error) return;
     uint slots = tableSize(u->symbolCapacity);
     uint owner = None, assembly = None;
@@ -849,10 +891,23 @@ inline void declarations(DEV Unit *u, DEV const uchar *src, DEV const Chunk *chu
             uint pos = comma;
             if (!comma) {
                 uint start = decls[b].starts[j++];
-                pos = start & ~BlockHeader;
+                pos = start & ~(BlockHeader | ReadyHeader);
                 if (pos < afterHeader) continue;
-                if (j == 1) d = decls[b].first;
-                else {
+                if (j <= 1 + extra.count) {
+                    DEV const Declaration &saved = j == 1 ? decls[b].first : extra.base[b * extra.count + j - 2];
+                    // Publish straight from the header buffer. Repeated
+                    // names, hash collisions and full tables take the
+                    // normal merge and diagnostic path below.
+                    if ((start & ReadyHeader) && !saved.diag.error && table[saved.slot] == None &&
+                        u->symbols < u->symbolCapacity) {
+                        uint id = u->symbols++;
+                        table[saved.slot] = id;
+                        fs[id] = saved.fn;
+                        reserveFunction(u, fs[id], id, owner);
+                        continue;
+                    }
+                    d = saved;
+                } else {
                     d = Declaration{};
                     if (start & BlockHeader) d.fn.block = pos;
                 }
@@ -877,7 +932,7 @@ inline void declarations(DEV Unit *u, DEV const uchar *src, DEV const Chunk *chu
                     rescan = true;
                 }
             }
-            if (comma || j > 1 || rescan) {
+            if (comma || j > extra.count + 1 || rescan) {
                 d.diag = readHeader(src, ts, chunks, records, pos, u->tokens, !comma, d);
                 if (!d.diag.error) d.slot = bucket(src, ts[d.fn.name], slots);
             }

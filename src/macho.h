@@ -428,6 +428,80 @@ MC_NOINLINE inline void writeHooks(Unit u, DEV const Symbol *fs, DEV const Body 
     }
 }
 
+inline void finishLayout(DEV Unit *unit, Unit u, DEV const CustomSection *sections,
+                         DebugLayout debug, SourceIndex sources, DEV const uchar *names,
+                         DEV const Symbol *fs, DEV const Body *bodies, DEV uint *out) {
+    u.objectSize = stringStart(u) + aligned(u.stringSize);
+    if (u.objectSize > objectCapacity(u)) { unit->diag = Diagnostic{Capacity, 0}; return; }
+    header(out, u, u.localCount + u.labelCount, u.definitions + u.objects - u.localCount, sections,
+           debug, sources, names);
+    if (u.initCount) writeHooks(u, fs, bodies, out);
+    *unit = u;
+}
+
+#ifdef __METAL_VERSION__
+// One SIMD group owns a large single file. With only defined routines,
+// no literal data and no relocations, the layout is a set of prefix
+// sums. Check the entire file before writing any offsets so the general
+// path can still issue diagnostics and handle all other object shapes.
+inline bool layoutRoutines(DEV File &file, DEV const Symbol *fs, DEV Body *bodies,
+                           DEV const Token *ts, DEV uint *out, DEV const uchar *names, uint lane) {
+    Unit u = file.unit;
+    uint width = file.layoutLanes;
+    if (u.symbols < width || u.symbols != u.definitions || u.objects || u.debugBudget ||
+        u.subsections || u.customCount || u.runtimeHelpers) return false;
+    bool ok = true;
+    for (uint i = lane; i < u.symbols; i += width) {
+        DEV const Body &b = bodies[i];
+        DEV const Symbol &f = fs[i];
+        if (b.diag.error || !b.used || b.relocs || b.literals || b.functionName ||
+            f.storage || f.attrs.flags || f.attrs.section || f.attrs.alias || !f.begin)
+            ok = false;
+    }
+    if (!metal::simd_all(ok)) return false;
+
+    uint locals = 0, strings = 1, text = 0;
+    uint calls = 0, tail = 0, folds = 0, dead = 0;
+    for (uint base = 0; base < u.symbols; base += width) {
+        uint i = base + lane;
+        uint local = 0, bytes = 0, code = 0;
+        if (i < u.symbols) {
+            DEV const Body &b = bodies[i];
+            local = fs[i].local;
+            bytes = linkerBytes(fs[i], ts);
+            code = 4 * b.words;
+            calls += b.calls;
+            tail += b.tailCalls;
+            folds += b.folds;
+            dead += b.deadStores;
+        }
+        uint prior = locals + metal::simd_prefix_exclusive_sum(local);
+        uint stringOffset = strings + metal::simd_prefix_exclusive_sum(bytes);
+        uint textOffset = text + metal::simd_prefix_exclusive_sum(code);
+        if (i < u.symbols) {
+            DEV Body &b = bodies[i];
+            b.symbol = local ? prior : u.localCount + i - prior;
+            b.stringOffset = stringOffset;
+            b.textOffset = textOffset;
+            b.firstLiteral = b.literalOffset = b.firstReloc = b.originInfo = 0;
+        }
+        locals += metal::simd_sum(local);
+        strings += metal::simd_sum(bytes);
+        text += metal::simd_sum(code);
+    }
+    u.symbolCount = u.symbols;
+    u.stringSize = strings;
+    u.textSize = text;
+    u.calls += metal::simd_sum(calls);
+    u.tailCalls += metal::simd_sum(tail);
+    u.folds += metal::simd_sum(folds);
+    u.deadStores += metal::simd_sum(dead);
+    metal::simdgroup_barrier(metal::mem_flags::mem_device);
+    if (!lane) finishLayout(&file.unit, u, file.sections, DebugLayout{}, file.sources, names, fs, bodies, out);
+    return true;
+}
+#endif
+
 inline void layout(DEV Unit *unit, DEV const Symbol *fs, DEV Body *bodies,
                    DEV const Token *ts, DEV const Reloc *relocs, DEV uint *out,
                    DEV Initial *initials, DEV CustomSection *sections,
@@ -455,7 +529,7 @@ inline void layout(DEV Unit *unit, DEV const Symbol *fs, DEV Body *bodies,
     }
     if (u.diag.error) { unit->diag = u.diag; return; }
     for (uint i = 0; i < u.symbols; ++i) {
-        Symbol f = fs[i];
+        DEV const Symbol &f = fs[i];
         // Inline-only definitions can still become imports below.
         // Allocate all abstract origins first so callers can refer to
         // them in source order, even across a forward declaration.
@@ -493,7 +567,7 @@ inline void layout(DEV Unit *unit, DEV const Symbol *fs, DEV Body *bodies,
     u.symbolCount = u.definitions + u.objects + u.labelCount;
     u.stringSize = 1 + LabelBytes * u.labelCount;
     for (uint i = 0; i < u.symbols; ++i) {
-        Symbol f = fs[i];
+        DEV const Symbol &f = fs[i];
         if (!bodies[i].used || !definedHere(f)) continue;
         DEV Body &b = bodies[i];
         b.symbol = f.local ? nextLocal++ : nextExport++;
@@ -556,12 +630,7 @@ inline void layout(DEV Unit *unit, DEV const Symbol *fs, DEV Body *bodies,
     }
     if (u.tlvCount) u.runtimeHelpers |= 1u << ThreadHelper;
     if (u.runtimeHelpers || u.finalizers) reserveHelpers(u, fs, bodies, ts, src);
-    u.objectSize = stringStart(u) + aligned(u.stringSize);
-    if (u.objectSize > objectCapacity(u)) { unit->diag = Diagnostic{Capacity, 0}; return; }
-    header(out, u, u.localCount + u.labelCount, u.definitions + u.objects - u.localCount, sections,
-           debug, sources, names);
-    if (u.initCount) writeHooks(u, fs, bodies, out);
-    *unit = u;
+    finishLayout(unit, u, sections, debug, sources, names, fs, bodies, out);
 }
 
 inline uint packString(DEV const uchar *src, uint size, Token t, DEV uchar *data, uint dst) {

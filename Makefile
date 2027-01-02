@@ -22,7 +22,7 @@ CLI_FLAGS = $(COMPILER_FLAGS) -Wl,-sectcreate,__TEXT,__mcpipelines,tests/pipelin
 .PHONY: fetch-libpng test-libpng test-libpng-metal
 .PHONY: fetch-pcre2 test-pcre2 test-pcre2-metal
 .PHONY: test-ffmpeg-full test-ffmpeg-full-metal prepare-ffmpeg-full check-ffmpeg-full-metal
-.PHONY: test-numeric test-scan header-work header-work-metal
+.PHONY: test-numeric test-scan test-tsan bench-compare header-work header-work-metal
 .PHONY: test-kernel test-kernel-metal
 .PHONY: metal-lines metal-lines-embedded test-metal-host test-metal-host-metal
 .PHONY: boot boot-run test-boot test-boot-metal
@@ -86,10 +86,13 @@ test-sdk-c: build/sdk-c build/cmetal
 
 # Build against the public XCFramework slice. Keep the Make and Xcode
 # checks independent of any SwiftPM workspace or a nested package build.
+# swiftc preserves the mtime of an identical object. Mark it current so
+# both static clients relink when only the embedded Metal library changes.
 build/swift/Compiler.o: sdk/CMetal/Compiler.swift build/CMetalCore.xcframework/Info.plist Makefile
 	mkdir -p build/swift
 	$(SWIFTC) $(SWIFT_TARGET) -O -I$(SDK_SLICE)/Headers -parse-as-library -module-name CMetal \
 	    -emit-module -emit-module-path build/swift/CMetal.swiftmodule -emit-object $< -o $@
+	touch $@
 
 $(XCTEST_BUNDLE)/Contents/MacOS/CMetalTests: tests/sdk/swift/CompilerTests.swift build/swift/Compiler.o
 	mkdir -p "$(@D)"
@@ -285,6 +288,12 @@ test-sdk-sanitize: build/sdk-sanitize build/cmetal
 test-sanitize: build/cmetal-sanitize test-sdk-sanitize
 	CMETAL=$< python3 tests/test.py --cpu
 
+build/cmetal-tsan: src/main.mm build/compiler.metallib $(CLI_ASSETS) $(HEADERS) Makefile
+	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=thread -fno-omit-frame-pointer $< $(CLI_FLAGS) -o $@
+
+test-tsan: build/cmetal-tsan
+	CMETAL=$< python3 -B tests/test.py --cpu frontend
+
 build/numerics: tests/numerics.cpp src/core.h src/floating.h Makefile | build
 	$(CXX) $(CXXFLAGS) -ffp-contract=off -Isrc $< -o $@
 
@@ -321,11 +330,13 @@ header-work-metal: build/cmetal
 	python3 tests/header_work.py --verify
 
 bench-stats: BENCH_OPTIONS = --stats
-bench bench-stats: build/cmetal
+bench-compare: BENCH_OPTIONS = --compare
+bench bench-stats bench-compare: build/cmetal
 	python3 tests/bench.py $(BENCH_OPTIONS)
 	python3 tests/bench.py $(BENCH_OPTIONS) --files 64
 	python3 tests/bench.py $(BENCH_OPTIONS) --files 64 --skew
 	python3 tests/bench.py $(BENCH_OPTIONS) --files 64 --headers
+	$(if $(filter bench-compare,$@),python3 tests/bench.py --compare --files 256 --functions 8192)
 
 check-docs:
 	python3 -B scripts/check-docs.py

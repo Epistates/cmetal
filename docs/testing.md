@@ -24,6 +24,7 @@ Start with `make test`. On a Mac with a visible GPU, follow with `make test-meta
 | `make sdk-stats` | File and in-memory requests with byte comparisons and no elapsed times. Use `CMETAL_MODE=--verify` on a GPU |
 | `make profile-sdk` | [Profile](sdk.md#metal-verification-and-profiling) a new and a resident SDK session on a quiet machine |
 | `make test-sanitize` | Runs the CPU suite and C SDK client with AddressSanitizer and UndefinedBehaviorSanitizer. Use `make test-sdk-sanitize` for just the C client |
+| `make test-tsan` | Runs the CPU frontend group under ThreadSanitizer, including parallel preprocessing, parsing, object generation and retries |
 | `make test-boot` or `make test-boot-metal` | Links ELF64 images, verifies DWARF, boots C programs with one, two and four virtual CPUs and optionally decompresses data with zlib |
 | `make test-metal-host` | Runs the Foundation checks, builds the sample with the CPU compiler and runs the scan if a GPU is available |
 | `make test-metal-host-metal` | Requires the GPU for both C compilation and execution of the sample’s compute kernels |
@@ -35,6 +36,7 @@ Start with `make test`. On a Mac with a visible GPU, follow with `make test-meta
 | `make header-work` or `make header-work-metal` | Compares preprocessing steps, rounds, object bytes and Make dependencies with and without shared includes and guard caching. Fetch zlib, Lua, Zstandard and Mbed TLS first. Xcode runs the Metal check as `testHeaderWork` |
 | `make bench-stats` or Xcode's `testWorkCounts` | Reports thread counts and compiler buffer use for the same four workloads as `make bench`, checks object bytes and runs linked calls without timing them |
 | `make bench` | Measures 2,048 functions in one file, 64 equal files, 64 uneven files and 64 files sharing a macro header. Checks object bytes and runs linked calls |
+| `make bench-compare` or Xcode's `testCompareBackends` | Compares CPU and Metal on those four workloads and an 8,192 function batch across 256 files |
 | `python3 tests/bench.py --cpu --files 64` | Measures the multi-file workload on the CPU |
 
 To check how much work the compiler performs during a busy session, use `--stats`. It reports counts on stderr without collecting a benchmark sample. The preprocessor reports active visits, skipped visits, header cache hits, host requests, macro replacement cache hits, rescans and token moves. One move copies one existing token to make room for a replacement or close a gap in the expansion buffer. A preprocessing step counts a line or a token visited during expansion. Shared steps and guarded steps count work skipped by prefix copies and include guards. The preprocessor still charges these steps against each input's limit. The compiler reports object bytes, instruction bytes across all code sections, inlined calls, tail calls, new allocations, retained capacity and private definitions removed. The shared source count reports expanded bytes the compiler read directly from the Metal preprocessing buffer. It excludes plain inputs and any text copied into a separate source buffer. The shared scratch count shows how many bytes the current batch reuses for parser state and object output. Shared state and shared token counts report retained storage reused across preprocessing and compilation. The symbol slot count describes the final attempt of this batch. The symbol bytes avoided compare retained capacity with reserving the maximum number of symbols for every file. These figures measure buffer capacity, which may differ from physical memory use. For larger batches, Metal also reports the numbers of parse, initializer and symbol jobs. The scheduled thread count includes the GPU scheduler and padding in the final threadgroup. The direct count models the same passes with two threads per source chunk, capped at 4,096 for each parser pass. A thread can process several symbols. These counts describe grid sizes and cannot predict elapsed time. Run the same batch twice to see how the header cache and buffers behave on the second pass.
@@ -45,6 +47,27 @@ python3 tests/bench.py --stats --files 64 --headers
 ```
 
 For a timing run, pass `--repeat 7 --profile -c`. Each batch runs seven times before the driver writes its final objects. Preprocessing reports root and header counts, rounds and elapsed time separately. The compilation line reports batch totals, compiler wall time, new or enlarged compiler buffers, retained buffer capacity and, on Metal, whole-command GPU time. The allocation count excludes allocations made during preprocessing and ordinary host bookkeeping. When a preprocessing buffer becomes a compiler buffer, its capacity counts toward the compiler total. The driver verifies and stages the final Mach-O bytes directly from the compiler’s object buffer.
+
+For CPU batches the `CPU worker slots` field appears above one slot. It reports the [concurrency limit](architecture.md#scheduling-files-on-the-cpu) for compilation or the highest limit across preprocessing rounds. The system decides how many workers run at once. The [batch tests](../tests/compiler_cases/batches.py) compare debug objects against single-file compilations, reverse the input order, exercise shared headers and expansion growth, force a symbol capacity retry and check that errors leave existing output files untouched.
+
+The same tests place densely packed prototypes at all 128 byte offsets within a chunk. A sparse file exercises the ordered fallback. Conflicting declarations and duplicate definitions must retain their diagnostics and leave earlier objects intact. In Metal verification the CPU implementation independently parses the additional headers in source order.
+
+The layout tests compile the same sources individually and in a batch at `-O0`, `-O2` and `-O1 -g`. They compare the complete objects for 31 through 33, 63 through 65, 257 and 1,025 functions. Cases mix local and exported symbols and vary name lengths. A call, function name literal, data object or weak symbol at the end checks that a late exception still follows the ordinary layout.
+
+## Comparing the backends
+
+Run `make bench-compare` on a Mac with a Metal device. Xcode's `testCompareBackends` calls this target too, so both backends use the optimized `build/cmetal` even with a Debug test scheme. To measure just one workload after building, run the script directly.
+
+```sh
+python3 -B tests/bench.py --compare --files 64 --runs 11
+python3 -B tests/bench.py --compare --files 256 --functions 8192 --runs 11
+```
+
+For each workload, the [benchmark](../tests/bench.py) starts four compiler processes in CPU, Metal, Metal, CPU order. Each process compiles one batch repeatedly. The first pass warms the buffers and pipelines. Eleven passes leave 20 measured samples per backend. The script verifies every process's output against individually compiled CPU objects, then links and calls every generated function.
+
+Wall time includes preprocessing where applicable, compilation, and waiting for the device. It excludes process startup and reading and writing the batch files. The report gives the median and the nearest rank 95th percentile. Process CPU time sums the work of the compiler's threads, so it can exceed wall time. Metal device time comes from the command buffers and overlaps the host interval. The CPU and device columns are medians. Do not add either to wall time.
+
+The one minute system load at the start and end provides context for scheduling noise. A similar elapsed time with lower CPU use can leave capacity for other applications. Repeat on a quieter system before making latency claims. Use `make bench-stats` for deterministic work counts.
 
 ## Stop or repeat a compiler test
 

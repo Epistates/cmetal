@@ -167,7 +167,7 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
                                 if (unit.unalignedFixups) opts.image.noFixupChains = true;
                                 std::vector<Product> expected;
                                 if (opts.verify) {
-                                    expected = reference.compile(&code[k], 1, debug, k);
+                                    expected = reference.compile(&code[k], 1, debug, k, /*verifyReference=*/true);
                                     Diagnostic e = expected[0].unit.diag;
                                     if (d.error != e.error || d.pos != e.pos || product.bytes != expected[0].bytes ||
                                         (!d.error && unit.unalignedFixups != expected[0].unit.unalignedFixups))

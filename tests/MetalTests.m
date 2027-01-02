@@ -27,25 +27,28 @@
     [self runScript:@"quick_start.py" arguments:@[]];
 }
 
-- (void)testSDK {
-    // Build the public library and its standalone C and Swift clients. The
-    // archive setting comes from the active scheme, just like the CLI tests.
+- (void)runMake:(NSArray<NSString *> *)arguments {
     NSString *tests = [@(__FILE__) stringByDeletingLastPathComponent];
     NSTask *task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/make"];
     task.currentDirectoryURL = [NSURL fileURLWithPath:tests.stringByDeletingLastPathComponent isDirectory:YES];
-    task.arguments = @[@"test-sdk", @"sdk-stats", @"CMETAL_MODE=--verify"];
+    task.arguments = arguments;
     NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
     // The Swift checks use a separate XCTest process and test bundle.
-    [env removeObjectsForKeys:@[@"XCTestConfigurationFilePath", @"XCTestBundlePath", @"XCTestSessionIdentifier"]];
+    [env removeObjectsForKeys:@[@"XCTestConfigurationFilePath", @"XCTestBundlePath", @"XCTestSessionIdentifier", @"CMETAL"]];
     task.environment = env;
     NSError *error = nil;
     if (![task launchAndReturnError:&error]) {
-        XCTFail(@"Could not run SDK clients: %@", error);
+        XCTFail(@"Could not run make %@: %@", arguments, error);
         return;
     }
     [task waitUntilExit];
-    XCTAssertEqual(task.terminationStatus, 0, @"SDK clients failed");
+    XCTAssertEqual(task.terminationStatus, 0, @"make %@ failed", arguments);
+}
+
+- (void)testSDK {
+    // The archive setting comes from the active scheme, just like the CLI tests.
+    [self runMake:@[@"test-sdk", @"sdk-stats", @"CMETAL_MODE=--verify"]];
 }
 
 - (void)testWorkCounts {
@@ -55,6 +58,12 @@
         @[@"--stats", @"--files", @"64", @"--skew"],
         @[@"--stats", @"--files", @"64", @"--headers"]
     ]) [self runScript:@"bench.py" arguments:args];
+}
+
+- (void)testCompareBackends {
+    // Debug schemes leave the CPU compiler unoptimized. Time the same
+    // optimized CLI on both backends, independent of Xcode configuration.
+    [self runMake:@[@"bench-compare"]];
 }
 
 - (BOOL)hasInputs:(NSDictionary<NSString *, NSString *> *)inputs {

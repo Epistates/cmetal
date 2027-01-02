@@ -1,5 +1,6 @@
 """Report compile work or throughput. Verify the generated objects and calls."""
 import argparse
+import math
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CC = Path(os.getenv("CMETAL", ROOT / "build/cmetal")).resolve()
 parser = argparse.ArgumentParser()
 parser.add_argument("--cpu", action="store_true")
+parser.add_argument("--compare", action="store_true", help="compare the same batch on CPU and Metal in ABBA order")
 parser.add_argument("--functions", type=int, default=2048)
 parser.add_argument("--files", type=int, default=1)
 parser.add_argument("--skew", action="store_true", help="place half the functions in the first file")
@@ -19,8 +21,10 @@ parser.add_argument("--headers", action="store_true", help="generate each functi
 parser.add_argument("--stats", action="store_true", help="report work counts without timing the runs")
 parser.add_argument("--runs", type=int)
 options = parser.parse_args()
+if options.compare and (options.cpu or options.stats):
+    parser.error("--compare times both backends, omit --cpu and --stats")
 if options.runs is None:
-    options.runs = 2 if options.stats else 7
+    options.runs = 2 if options.stats else 11 if options.compare else 7
 if not 2 <= options.runs <= 10000 or not 1 <= options.files <= min(options.functions, 256) or options.functions > 10000:
     parser.error("use 2–10000 runs, 1–10000 functions and up to 256 nonempty files")
 if options.skew and (options.files < 2 or options.functions // 2 < options.files - 1):
@@ -107,6 +111,49 @@ def report_counts(output, batches):
             print(f"  {steps} preprocessing steps, {shared} shared steps, {guarded} avoided by guards")
 
 
+def compare(files, expected):
+    # Start a fresh compiler for each leg. Discard its first pass so pipeline
+    # setup and buffer growth do not affect the warm measurements.
+    rows = {"CPU": [], "Metal": []}
+    load = os.getloadavg()[0]
+    for backend in ("CPU", "Metal", "Metal", "CPU"):
+        flags = ["--cpu"] if backend == "CPU" else []
+        for src in files:
+            src.with_suffix(".o").unlink(missing_ok=True)
+        _, output = sample(CC, *flags, "--profile", "--repeat", str(options.runs),
+                           "--batch-size", str(len(files)), "-c", *files)
+        assert [src.with_suffix(".o").read_bytes() for src in files] == expected, backend
+
+        # The fixture fits in one batch. Both phases report process CPU time
+        # and Metal also reports GPU time. GPU time overlaps wall time.
+        passes = rows[backend]
+        phase = [0.0, 0.0, 0.0]
+        count = 0
+        for line in output.splitlines():
+            if " ms wall" not in line and " ms preprocessing" not in line:
+                continue
+            values = {k: float(t) for t, k in re.findall(r"([0-9.]+) ms (wall|preprocessing|CPU|GPU)", line)}
+            assert ("GPU" in values) == (backend == "Metal"), line
+            phase[0] += values.get("wall", 0.0) + values.get("preprocessing", 0.0)
+            phase[1] += values["CPU"]
+            phase[2] += values.get("GPU", 0.0)
+            if "wall" in values:
+                if count:
+                    passes.append(phase)
+                phase = [0.0, 0.0, 0.0]
+                count += 1
+        assert count == options.runs and output.count(" ms preprocessing") == options.runs * options.headers, output
+
+    samples = 2 * (options.runs - 1)
+    print(f"CPU, Metal, Metal, CPU | {samples} warm samples each | 1 minute load {load:.1f} to {os.getloadavg()[0]:.1f}")
+    for backend, passes in rows.items():
+        wall, cpu, gpu = zip(*passes)
+        p95 = sorted(wall)[math.ceil(samples * 0.95) - 1]
+        device = f" | {statistics.median(gpu):.3f} ms GPU" if backend == "Metal" else ""
+        print(f"{backend} | {statistics.median(wall):.3f} ms wall median | {p95:.3f} ms wall p95"
+              f" | {statistics.median(cpu):.3f} ms process CPU{device}")
+
+
 def measure(files, batches, *flags):
     args = [*flags, "-c", *files]
     cold, _ = sample(CC, *args)
@@ -154,7 +201,10 @@ with tempfile.TemporaryDirectory(prefix="cmetal-bench-") as tmp:
         files.append(src)
     mode = ["--cpu"] if options.cpu else []
     objects = [s.with_suffix(".o") for s in files]
-    print(f"{len(files)} file(s), {options.functions} functions, {'skewed' if options.skew else 'uniform'}")
+    shape = "skewed" if options.skew else "uniform"
+    if options.headers:
+        shape += ", shared header"
+    print(f"{len(files)} file(s), {options.functions} functions, {shape}")
     sample(CC, "--cpu", "--batch-size", "1", "-c", *files)
     expected = [obj.rename(obj.with_suffix(".reference")).read_bytes() for obj in objects]
     if options.headers:
@@ -168,13 +218,16 @@ with tempfile.TemporaryDirectory(prefix="cmetal-bench-") as tmp:
         for j, src in enumerate(files):
             src.write_text('#include "functions.h"\n' + "".join(
                 f"DEFINE(fn_{i},{i})\n" for i in range(boundary(j), boundary(j + 1))))
-    for size in sorted({1, len(files)}):
-        measure(files, len(files) // size, *mode, "--batch-size", str(size))
-        assert [obj.with_suffix(".fresh").read_bytes() for obj in objects] == expected
-        assert [obj.read_bytes() for obj in objects] == expected
-        if size == 1 and len(files) > 1:
-            for obj in objects:
-                obj.rename(obj.with_suffix(".individual"))
+    if options.compare:
+        compare(files, expected)
+    else:
+        for size in sorted({1, len(files)}):
+            measure(files, len(files) // size, *mode, "--batch-size", str(size))
+            assert [obj.with_suffix(".fresh").read_bytes() for obj in objects] == expected
+            assert [obj.read_bytes() for obj in objects] == expected
+            if size == 1 and len(files) > 1:
+                for obj in objects:
+                    obj.rename(obj.with_suffix(".individual"))
 
     # Exercise both branches of every generated function, including
     # symbols at the end of partially filled indirect threadgroups.

@@ -80,11 +80,15 @@ ENTRY void scanBlocks(DEV Chunk *c ARG(0), DEV LexBlock *blocks ARG(1), uint i G
     scanRange(c + b.firstChunk, b.chunkCount, b.start);
 }
 
+inline void lexChunk(DEV File &f, DEV uchar *s, DEV Chunk *c, DEV Token *t, uint i,
+                     DEV const uchar *kinds) {
+    Offsets b = f.base;
+    tokenize(&f.unit, s + f.textBase, c + b.chunk, t + b.source, i - b.chunk, kinds);
+}
+
 ENTRY void lexChunks(DEV File *files ARG(0), DEV uint *owners ARG(1),
                      DEV uchar *s ARG(2), DEV Chunk *c ARG(3), DEV Token *t ARG(4), uint i GRID) {
-    DEV File &f = files[owners[i]];
-    Offsets b = f.base;
-    tokenize(&f.unit, s + f.textBase, c + b.chunk, t + b.source, i - b.chunk);
+    lexChunk(files[owners[i]], s, c, t, i, nullptr);
 }
 
 ENTRY void layoutTypes(DEV File *files ARG(0), DEV uchar *s ARG(1), DEV Token *t ARG(2),
@@ -106,15 +110,17 @@ ENTRY void resolveAliases(DEV File *files ARG(0), DEV uint *owners ARG(1),
 
 ENTRY void readHeaders(DEV File *files ARG(0), DEV uint *owners ARG(1),
                        DEV uchar *s ARG(2), DEV Chunk *c ARG(3), DEV Token *t ARG(4),
-                       DEV HeaderGroup *d ARG(5), DEV uint *h ARG(6), DEV Records *records ARG(7), uint i GRID) {
+                       DEV HeaderGroup *d ARG(5), DEV uint *h ARG(6), DEV Records *records ARG(7),
+                       DEV uint *code ARG(8), uint i GRID) {
     DEV File &f = files[owners[i]];
     Offsets b = f.base;
     discover(&f.unit, s + f.textBase, c + b.chunk, t + b.source,
-             d + b.chunk, h + b.table, records + owners[i], i - b.chunk);
+             d + b.chunk, h + b.table, records + owners[i],
+             extraHeaders(f, records + owners[i], code), i - b.chunk);
 }
 
-// The CPU runs these entry points serially. All lasting state has
-// been copied out by the time an invocation returns.
+// The CPU driver passes the current worker's private slot. Each file's
+// symbols run in order and copy out lasting state before the next symbol.
 inline DEV Scratch *parserScratch(DEV Scratch *pool, uint i) {
 #ifdef __METAL_VERSION__
     return pool + i % MaxParsers;
@@ -127,12 +133,13 @@ inline DEV Scratch *parserScratch(DEV Scratch *pool, uint i) {
 ENTRY void indexFunctions(DEV File *files ARG(0), DEV uchar *s ARG(1), DEV Chunk *c ARG(2),
                           DEV Token *t ARG(3), DEV Symbol *fn ARG(4), DEV uint *h ARG(5),
                           DEV HeaderGroup *d ARG(6), DEV Records *records ARG(7), DEV Scratch *a ARG(8),
-                          DEV Initial *initials ARG(9), DEV Op *ir ARG(10), uint i GRID) {
+                          DEV Initial *initials ARG(9), DEV Op *ir ARG(10), DEV uint *code ARG(11), uint i GRID) {
     DEV File &f = files[i];
     Offsets b = f.base;
     declarations(&f.unit, s + f.textBase, c + b.chunk, t + b.source,
                  fn + b.symbol, h + b.table, d + b.chunk, records + i,
-                 parserScratch(a, i), initials + b.source, f.sections, ir + b.ir);
+                 parserScratch(a, i), initials + b.source, f.sections, ir + b.ir,
+                 extraHeaders(f, records + i, code));
     uint n = f.unit.size;
     if (!f.unit.diag.error && (f.unit.irCapacity > irBound(f.unit.tokens, functionLimit(n))
             || f.unit.codeCapacity > codeBound(f.unit.tokens, functionLimit(n))
@@ -348,6 +355,15 @@ ENTRY void layoutObject(DEV File *files ARG(0), DEV Symbol *fn ARG(1), DEV Body 
                         DEV Token *t ARG(3), DEV Reloc *r ARG(4), DEV uint *out ARG(5),
                         DEV Initial *initials ARG(6), DEV uchar *names ARG(7),
                         DEV const uchar *s ARG(8), DEV const Op *ir ARG(9), uint i GRID) {
+#ifdef __METAL_VERSION__
+    if (files[0].layoutLanes > 1) {
+        DEV File &first = files[0];
+        if (first.unit.diag.error) return;
+        Offsets b = first.base;
+        if (layoutRoutines(first, fn + b.symbol, bodies + b.symbol, t + b.source, out + b.object, names, i)
+            || i) return;
+    }
+#endif
     DEV File &f = files[i];
     if (f.unit.diag.error) return;
     Offsets b = f.base;

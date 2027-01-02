@@ -2,8 +2,11 @@
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include <dispatch/dispatch.h>
+#include <time.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
@@ -52,9 +55,24 @@ struct CodeOptions {
 // Never hide a verifier discrepancy by replaying a batch one file at a time.
 struct VerificationFailure : std::runtime_error { using std::runtime_error::runtime_error; };
 
-inline double milliseconds(Clock::time_point start) {
-    return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-}
+struct PhaseTimer {
+    Clock::time_point wall;
+    uint64_t cpu = 0;
+
+    explicit PhaseTimer(bool enabled) {
+        if (enabled) {
+            wall = Clock::now();
+            cpu = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID);
+        }
+    }
+
+    void report(FILE *log, const char *label) const {
+        // Count work on all compiler threads, excluding time spent waiting.
+        double work = (clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - cpu) / 1e6;
+        double elapsed = std::chrono::duration<double, std::milli>(Clock::now() - wall).count();
+        std::fprintf(log, " | %.3f ms %s | %.3f ms CPU", elapsed, label, work);
+    }
+};
 
 inline std::runtime_error failure(const char *action, NSError *error) {
     return std::runtime_error(std::string(action) + ": " +
@@ -233,18 +251,25 @@ struct Arena {
         return total;
     }
 
-    void reserveBackend(id<MTLDevice> device, Offsets total, bool large) {
-        // A large file is always alone, so all its base offsets are zero.
-        // Use the GPU's exact token count instead of reserving a token, IR,
-        // code and relocation space for every source byte.
+    void reserveBackend(id<MTLDevice> device, Offsets total, uint exactFiles, uint cpuLanes) {
+        // The CPU and large Metal inputs have completed their prefix scan.
+        // Repack only backend slices. Source bytes still use textBase.
         uint slots = total.source;
-        if (large) {
-            const Unit &u = files.data[0].unit;
+        if (exactFiles) {
+            slots = total.ir = total.code = total.object = 0;
+        }
+        for (uint i = 0; i < exactFiles; ++i) {
+            File &f = files.data[i];
+            const Unit &u = f.unit;
             if (u.tokens > u.size) throw std::runtime_error("invalid token count from compiler");
-            slots = u.tokens + 1;
-            total.ir = irBound(u.tokens, functionLimit(u.size));
-            total.code = codeBound(u.tokens, functionLimit(u.size));
-            total.object = objectWords(u.size, u.tokens, u.gnu, u.debugBudget);
+            f.base.source = slots;
+            f.base.ir = total.ir;
+            f.base.code = total.code;
+            f.base.object = total.object;
+            slots += u.tokens + 1;
+            total.ir += irBound(u.tokens, functionLimit(u.size));
+            total.code += codeBound(u.tokens, functionLimit(u.size));
+            total.object += objectWords(u.size, u.tokens, u.gnu, u.debugBudget);
         }
         ensure(device, tokens, slots);
         ensure(device, trace, files.data[0].unit.debugBudget ? slots : 1);
@@ -264,7 +289,7 @@ struct Arena {
             reused = size_t(std::min(total.object, words)) * sizeof(uint);
         } else {
             // Leave the typed CPU allocations independent for verification.
-            ensure(device, scratch, 1);
+            ensure(device, scratch, cpuLanes);
             ensure(device, object, total.object);
         }
     }
@@ -827,8 +852,8 @@ public:
     }
 
     std::vector<Prepared> preprocess(SourceStore &store, uint first, uint count, bool useCaches = true) {
-        auto start = Clock::now();
-        uint rounds = 0, resumed = 0, replays = 0;
+        PhaseTimer timer(timing);
+        uint rounds = 0, resumed = 0, replays = 0, maxSlots = 1;
         size_t visits = 0, skipped = 0, requests = 0, hits = 0, cached = 0, rescanned = 0, moves = 0;
         size_t copies = 0, sharedBytes = 0, steps = 0, sharedSteps = 0;
         size_t guards = 0, guardedSteps = 0;
@@ -909,8 +934,21 @@ public:
                 if (copying)
                     dispatch(@"copyPrefixes", active * pp::CopyWidth, copyPrefixes, p.states, p.jobs,
                              p.active, p.output, p.origins);
-                dispatch(@"preprocessSources", active, preprocessSources, p.files, p.normalized,
-                         p.locations, p.active, p.states, p.jobs, p.output, p.origins, p.headers, p.raw, p.streams);
+                // Prefix copies are complete. Each active root now owns its
+                // state, expansion stream and output. Only the host updates
+                // the header cache, between submissions.
+                auto runRoots = [&](auto &...buffers) {
+                    if (device || !useCaches || active == 1)
+                        return dispatch(@"preprocessSources", active, preprocessSources, buffers...);
+                    uint bytes = 0;
+                    for (uint k = 0; k < active; ++k)
+                        bytes += store.files[p.jobs.data[p.active.data[k]].root].size;
+                    uint lanes = cpuSlots(active, bytes);
+                    maxSlots = std::max(maxSlots, lanes);
+                    runFiles(active, lanes, [&](uint i, uint) { preprocessSources(buffers.data..., i); });
+                };
+                runRoots(p.files, p.normalized, p.locations, p.active, p.states, p.jobs,
+                         p.output, p.origins, p.headers, p.raw, p.streams);
                 gpu += finish();
                 ++rounds;
                 visits += active;
@@ -990,7 +1028,8 @@ public:
             std::fprintf(profile, "preprocess | %u root%s, %zu header%s, %u round%s",
                          count, count == 1 ? "" : "s", headers, headers == 1 ? "" : "s",
                          rounds, rounds == 1 ? "" : "s");
-            if (timing) std::fprintf(profile, " | %.3f ms preprocessing", milliseconds(start));
+            if (timing) timer.report(profile, "preprocessing");
+            if (maxSlots > 1) std::fprintf(profile, " | %u CPU worker slots", maxSlots);
             std::fprintf(profile, " | %u output resumes, %u root replays", resumed, replays);
             std::fprintf(profile, " | %zu root visit%s, %zu skipped | %zu header hit%s, %zu request%s"
                                   " | %zu cached expansion%s, %zu rescan%s",
@@ -1154,52 +1193,132 @@ public:
         return {reinterpret_cast<const char *>(image.data), plan.size};
     }
 
-    double compilePass(Offsets total, uint count, Buffer<uchar> &sourceBuffer, bool large) {
+    // Amortize dispatch over at least 16 KiB per worker on average and
+    // bound parser scratch to eight slots.
+    static uint cpuSlots(uint count, uint bytes) {
+        return std::max(1u, std::min({count, 8u, bytes / 16384u}));
+    }
+
+    // Keep the lane index stable for scratch reuse. A worker that finishes
+    // a short file can pick up another while a longer file is in progress.
+    template<class F>
+    static void runFiles(uint count, uint lanes, const F &run) {
+        if (lanes == 1) {
+            for (uint i = 0; i < count; ++i) run(i, 0);
+            return;
+        }
+        std::atomic<uint> next{0};
+        auto *cursor = &next;
+        dispatch_apply(lanes, DISPATCH_APPLY_AUTO, ^(size_t lane) {
+            for (;;) {
+                uint i = cursor->fetch_add(1, std::memory_order_relaxed);
+                if (i >= count) break;
+                run(i, uint(lane));
+            }
+        });
+    }
+
+    template<class T> static T *cpuData(Buffer<T> &buffer, uint) { return buffer.data; }
+    static Scratch *cpuData(Buffer<Scratch> &buffer, uint lane) { return buffer.data + lane; }
+
+    double compilePass(Offsets total, uint count, Buffer<uchar> &sourceBuffer, bool large, uint lanes,
+                       bool verifyReference) {
         Arena &a = arena;
         Buffer<uint> jobs;
+        // Ordinary batches assign a lane to each file. For a single file
+        // of at least 128 chunks, give layout exactly one SIMD group.
+        uint layoutGrid = count;
+        if (device && count == 1 && total.chunk >= 128 && !code.debug) {
+            auto p = pipeline(@"layoutObject");
+            layoutGrid = uint(std::min(p.threadExecutionWidth, p.maxTotalThreadsPerThreadgroup));
+            a.files.data[0].layoutLanes = layoutGrid;
+        }
+        // Each header group is idle until readHeaders, after its file's
+        // tokens are complete. Keep the verifier on the two-scan path.
+        HeaderGroup *saved = !device && !verifyReference ? a.headers.data : nullptr;
 
         // Normal batches need only one submission. A large single input
         // trades an extra wait for much smaller backend buffers.
-        dispatch(@"summarizeChunks", total.chunk, summarizeChunks, a.files, a.owners, sourceBuffer, a.chunks);
-        if (total.block)
-            dispatch(@"summarizeBlocks", total.block * States, summarizeBlocks, a.chunks, a.blocks);
-        dispatch(@"scanChunks", count, scanChunks, a.files, a.chunks, a.blocks);
+        if (device) {
+            dispatch(@"summarizeChunks", total.chunk, summarizeChunks, a.files, a.owners, sourceBuffer, a.chunks);
+            if (total.block)
+                dispatch(@"summarizeBlocks", total.block * States, summarizeBlocks, a.chunks, a.blocks);
+            dispatch(@"scanChunks", count, scanChunks, a.files, a.chunks, a.blocks);
+        } else {
+            runFiles(count, lanes, [&](uint i, uint) {
+                File &f = a.files.data[i];
+                serialPrefix(&f.unit, sourceBuffer.data + f.textBase, a.chunks.data + f.base.chunk,
+                             saved ? saved + f.base.chunk : nullptr);
+            });
+        }
         double gpu = large ? finish() : 0;
-        a.reserveBackend(device, total, large);
+        a.reserveBackend(device, total, !device || large ? count : 0, lanes);
         if (total.block)
             dispatch(@"scanBlocks", total.block, scanBlocks, a.chunks, a.blocks);
-        dispatch(@"lexChunks", total.chunk, lexChunks, a.files, a.owners, sourceBuffer, a.chunks, a.tokens);
-        dispatch(@"layoutTypes", count, layoutTypes, a.files, sourceBuffer, a.tokens, a.records, a.chunks);
-        dispatch(@"resolveAliases", total.chunk, resolveAliases, a.files, a.owners, sourceBuffer, a.chunks,
-                 a.tokens, a.records);
-        dispatch(@"readHeaders", total.chunk, readHeaders, a.files, a.owners, sourceBuffer, a.chunks,
-                 a.tokens, a.headers, a.table, a.records);
-        dispatch(@"indexFunctions", count, indexFunctions, a.files, sourceBuffer, a.chunks, a.tokens,
-                 a.symbols, a.table, a.headers, a.records, a.scratch, a.initials, a.ir);
-        schedule(total, count, jobs);
-        dispatchJobs(@"parseBodies", FunctionJobs, parseBodies, a.files, jobs, sourceBuffer, a.tokens,
-                     a.symbols, a.table, a.scratch, a.ir, a.bodies, a.initials, a.records, a.code, a.trace);
-        if (code.optimize >= 2)
-            dispatchJobs(@"simplifyBodies", FunctionJobs, simplifyBodies, a.files, jobs, a.symbols,
-                         a.ir, a.bodies, a.code);
-        dispatchJobs(@"initializeObjects", InitializerJobs, initializeObjects, a.files, jobs, sourceBuffer, a.tokens,
-                     a.symbols, a.table, a.scratch, a.bodies, a.initials, a.records);
-        dispatch(@"markDefinitions", count, markDefinitions, a.files, a.symbols, a.bodies,
-                 a.initials, a.code, a.object, a.ir, a.trace);
-        dispatchJobs(@"lowerBodies", FunctionJobs, lowerBodies, a.files, jobs, a.symbols, a.bodies,
-                     a.ir, a.code, a.relocs, a.records);
-        if (code.debug)
-            dispatchJobs(@"mapDebugLines", FunctionJobs, mapDebugLines, a.files, jobs, a.symbols, a.bodies,
-                         a.ir, a.tokens, a.trace, a.documents, a.positions);
-        dispatch(@"layoutObject", count, layoutObject, a.files, a.symbols, a.bodies, a.tokens,
-                 a.relocs, a.object, a.initials, a.names, sourceBuffer, a.ir);
-        dispatchJobs(@"packObject", SymbolJobs, packObject, a.files, jobs, sourceBuffer, a.tokens,
-                     a.symbols, a.bodies, a.code, a.relocs, a.object, a.initials, a.trace);
+        // The GPU and serial reference dispatch each step across the batch.
+        // Parallel CPU workers run the same steps for one file at a time.
+        auto compile = [&](uint file, uint lane) {
+            auto perChunk = [&](NSString *name, auto fn, auto &...buffers) {
+                if (lanes == 1) return dispatch(name, total.chunk, fn, buffers...);
+                const File &f = a.files.data[file];
+                uint start = f.base.chunk;
+                uint end = start + chunksFor(f.unit.size);
+                for (uint i = start; i < end; ++i) fn(buffers.data..., i);
+            };
+            auto perFile = [&](uint grid, NSString *name, auto fn, auto &...buffers) {
+                if (lanes == 1) return dispatch(name, grid, fn, buffers...);
+                fn(cpuData(buffers, lane)..., file);
+            };
+            auto perJob = [&](NSString *name, uint kind, auto fn, auto &...buffers) {
+                if (lanes == 1) return dispatchJobs(name, kind, fn, buffers...);
+                fn(cpuData(buffers, lane)..., a.grids.data, file);
+            };
+
+            auto lex = [&](File *files, uint *owners, uchar *s, Chunk *c, Token *t, uint i) {
+                auto *kinds = saved ? reinterpret_cast<const uchar *>(saved + i) : nullptr;
+                lexChunk(files[owners[i]], s, c, t, i, kinds);
+            };
+            perChunk(@"lexChunks", lex, a.files, a.owners, sourceBuffer, a.chunks, a.tokens);
+            perFile(count, @"layoutTypes", layoutTypes, a.files, sourceBuffer, a.tokens, a.records, a.chunks);
+            perChunk(@"resolveAliases", resolveAliases, a.files, a.owners, sourceBuffer, a.chunks,
+                     a.tokens, a.records);
+            perChunk(@"readHeaders", readHeaders, a.files, a.owners, sourceBuffer, a.chunks,
+                     a.tokens, a.headers, a.table, a.records, a.code);
+            perFile(count, @"indexFunctions", indexFunctions, a.files, sourceBuffer, a.chunks, a.tokens,
+                    a.symbols, a.table, a.headers, a.records, a.scratch, a.initials, a.ir, a.code);
+            if (lanes == 1) schedule(total, count, jobs);
+            perJob(@"parseBodies", FunctionJobs, parseBodies, a.files, jobs, sourceBuffer, a.tokens,
+                   a.symbols, a.table, a.scratch, a.ir, a.bodies, a.initials, a.records, a.code, a.trace);
+            if (code.optimize >= 2)
+                perJob(@"simplifyBodies", FunctionJobs, simplifyBodies, a.files, jobs, a.symbols,
+                       a.ir, a.bodies, a.code);
+            perJob(@"initializeObjects", InitializerJobs, initializeObjects, a.files, jobs, sourceBuffer, a.tokens,
+                   a.symbols, a.table, a.scratch, a.bodies, a.initials, a.records);
+            perFile(count, @"markDefinitions", markDefinitions, a.files, a.symbols, a.bodies,
+                    a.initials, a.code, a.object, a.ir, a.trace);
+            perJob(@"lowerBodies", FunctionJobs, lowerBodies, a.files, jobs, a.symbols, a.bodies,
+                   a.ir, a.code, a.relocs, a.records);
+            if (code.debug)
+                perJob(@"mapDebugLines", FunctionJobs, mapDebugLines, a.files, jobs, a.symbols, a.bodies,
+                       a.ir, a.tokens, a.trace, a.documents, a.positions);
+            perFile(layoutGrid, @"layoutObject", layoutObject, a.files, a.symbols, a.bodies, a.tokens,
+                    a.relocs, a.object, a.initials, a.names, sourceBuffer, a.ir);
+            perJob(@"packObject", SymbolJobs, packObject, a.files, jobs, sourceBuffer, a.tokens,
+                   a.symbols, a.bodies, a.code, a.relocs, a.object, a.initials, a.trace);
+        };
+        if (lanes == 1) compile(0, 0);
+        else {
+            // CPU work ranges use file indices directly. Set up their shared
+            // grid once, before any worker starts reading it.
+            schedule(total, count, jobs);
+            runFiles(count, lanes, compile);
+        }
         return gpu + finish();
     }
 
-    std::vector<Product> compile(const CompilerInput *sources, uint count, const DebugInputs &debug, size_t first) {
-        auto start = Clock::now();
+    std::vector<Product> compile(const CompilerInput *sources, uint count, const DebugInputs &debug, size_t first,
+                                 bool verifyReference = false) {
+        PhaseTimer timer(timing);
         Arena &a = arena;
         if (!count || count > MaxBatchFiles) throw std::runtime_error("invalid batch size");
         // Use one binding for the entire batch. Plain files fit in the
@@ -1216,7 +1335,7 @@ public:
         auto *expanded = sharedBytes ? &ppArena.output : nullptr;
         uint cursor = expanded ? uint(expanded->capacity - ppArena.plainBytes) : 0;
         // A list of short names can introduce a symbol every two bytes.
-        // Reserve smaller slices for typical Metal inputs. Every insertion
+        // Reserve smaller slices for typical inputs. Every insertion
         // checks its own slice, so even a miss cannot touch another file.
         // Keep the CPU verifier on independent worst-case allocations.
         uint slots[MaxBatchFiles];
@@ -1227,25 +1346,26 @@ public:
             conservative += bound;
             auto prior = a.priorSymbols[i];
             uint estimate = std::max(32 + n / 16, prior.size == n ? prior.count : 0u);
-            slots[i] = device ? std::min(estimate, bound) : bound;
+            slots[i] = verifyReference ? bound : std::min(estimate, bound);
         }
         if (device) {
             // Include lists are copied before preprocess returns. Expanded
             // text, source maps and the header cache remain separate.
             a.object.takeMetal(ppArena.states);
             a.tokens.takeMetal(ppArena.streams);
-            a.symbolPeak = std::max(a.symbolPeak, size_t(conservative));
-            a.tablePeak = std::max(a.tablePeak, size_t(2 * conservative + count));
         }
+        a.symbolPeak = std::max(a.symbolPeak, size_t(conservative));
+        a.tablePeak = std::max(a.tablePeak, size_t(2 * conservative + count));
         a.allocations = 0;
         bool large = count == 1 && sources[0].size() > BatchBytes;
         auto &sourceBuffer = expanded ? *expanded : a.src;
         Offsets total = {};
         double gpu = 0;
-        uint retries = 0, jobs[JobKinds] = {}, scheduled = 0;
+        uint retries = 0, jobs[JobKinds] = {}, scheduled = 0, cpuLanes = 1;
         for (;;) {
             total = a.prepare(device, sources, count, code, debug, first, expanded, cursor, slots);
-            gpu += compilePass(total, count, sourceBuffer, large);
+            if (!device && !verifyReference) cpuLanes = cpuSlots(count, total.source);
+            gpu += compilePass(total, count, sourceBuffer, large, cpuLanes, verifyReference);
             if (profile && device && compactJobs(total)) {
                 // Include work already done on unaffected files when a
                 // dense declaration list triggers another submission.
@@ -1309,20 +1429,21 @@ public:
                          device ? device.name.UTF8String : "CPU", count, count == 1 ? "" : "s", total.source - count,
                          tokens, definitions, definitions == 1 ? "" : "s", calls, calls == 1 ? "" : "s",
                          objectBytes);
-            if (timing) std::fprintf(profile, " | %.3f ms wall", milliseconds(start));
+            if (timing) timer.report(profile, "wall");
             std::fprintf(profile, " | %u buffer allocations, %zu buffer bytes", a.allocations, a.bytes);
             if (sharedBytes) std::fprintf(profile, " | %zu shared source bytes", sharedBytes);
+            if (cpuLanes > 1) std::fprintf(profile, " | %u CPU worker slots", cpuLanes);
             if (a.reused) std::fprintf(profile, " | %zu shared scratch bytes", a.reused);
             if (device) {
                 size_t shared = std::min(ppArena.states.peakBytes, a.object.peakBytes);
                 if (shared) std::fprintf(profile, " | %zu shared state bytes", shared);
                 size_t stream = std::min(ppArena.streams.peakBytes, a.tokens.peakBytes);
                 if (stream) std::fprintf(profile, " | %zu shared token bytes", stream);
-                size_t saved = (a.symbolPeak - a.symbols.capacity) * (sizeof(Symbol) + sizeof(Body))
-                             + (a.tablePeak - a.table.capacity) * sizeof(uint);
-                std::fprintf(profile, " | %u symbol slots of %u, %zu symbol bytes avoided, symbol retries %u",
-                             total.symbol, conservative, saved, retries);
             }
+            size_t saved = (a.symbolPeak - a.symbols.capacity) * (sizeof(Symbol) + sizeof(Body))
+                         + (a.tablePeak - a.table.capacity) * sizeof(uint);
+            std::fprintf(profile, " | %u symbol slots of %u, %zu symbol bytes avoided, symbol retries %u",
+                         total.symbol, conservative, saved, retries);
             if (total.block) std::fprintf(profile, " | %u lexical blocks", total.block);
             if (device && compactJobs(total)) {
                 uint workers = total.chunk * WorkersPerChunk;
