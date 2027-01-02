@@ -171,7 +171,7 @@ template<class T> inline DEV auto &recordField(DEV T *r, uint i) {
 template<class T> inline DEV auto &callbackSignature(DEV T *r, uint i) {
     return r[1 + i / PageCallbacks].items.callbacks[i % PageCallbacks];
 }
-inline uint tagIndex(uint type) { return ((type & ~ZeroFlag) >> TagShift) - 1; }
+inline uint tagIndex(uint type) { return ((type & ~(ZeroFlag | AtomicQual)) >> TagShift) - 1; }
 inline uint vectorLane(DEV const Records *r, uint type) {
     return recordField(r, recordTag(r, tagIndex(type)).first).type;
 }
@@ -230,7 +230,8 @@ inline uint leafType(DEV const Records *r, uint type) {
 }
 inline uint typeAlignment(DEV const Records *r, uint type) {
     type = leafType(r, type);
-    return record(type) ? recordTag(r, tagIndex(type)).alignment : typeSize(r, type) >> uint(complexType(type));
+    return record(type) && !isAtomic(type) ? recordTag(r, tagIndex(type)).alignment :
+           typeSize(r, type) >> uint(complexType(type));
 }
 // Object and section alignments are validated powers of two.
 inline uint alignmentShift(uint bytes) {
@@ -247,7 +248,9 @@ inline uint scalarFPClass(uint type) {
     return floating(type) ? (wideType(type) ? DoubleType : componentType(type)) : 0;
 }
 inline uint fpClass(DEV const Records *r, uint type) {
-    return record(type) ? recordTag(r, tagIndex(type)).fp : scalarFPClass(type);
+    // An atomic record is passed as one integer even when all its
+    // fields would ordinarily travel in floating point registers.
+    return record(type) && !isAtomic(type) ? recordTag(r, tagIndex(type)).fp : scalarFPClass(type);
 }
 inline uint alignTo(uint n, uint alignment) { return (n + alignment - 1) & ~(alignment - 1); }
 
@@ -709,7 +712,15 @@ inline uint readBase(DEV const Records *r, DEV const Token *ts, REF uint &i, REF
         }
     } else if ((type | q) & AtomicQual) {
         if ((q & AtomicQual) && extent) return None;
-        if (!baseType(type) || baseType(type) > ULongLongType || (type & ~(TypeMask | AtomicQual))) return None;
+        if (record(type)) {
+            // Only layouts with a single naturally aligned instruction
+            // width are lock free here. Do not round up or read padding
+            // outside the actual record.
+            uint bytes = typeSize(r, type);
+            if (!bytes || bytes > 8 || (bytes & (bytes - 1)) || shortVector(type) || flexibleRecord(r, type))
+                return None;
+        } else if (!baseType(type) || baseType(type) > ULongLongType || (type & ~(TypeMask | AtomicQual)))
+            return None;
         type |= AtomicQual;
     }
     // An atomic pointer and a pointer typedef can already contain a star.

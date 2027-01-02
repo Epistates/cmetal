@@ -390,7 +390,7 @@ inline bool pointerSignPair(uint a, uint b) {
 }
 inline bool compatible(uint to, uint from, bool allowPointerSign) {
     if (isVoid(to) || isVoid(from)) return false;
-    if (record(to) || record(from)) return signatureType(to) == signatureType(from);
+    if (record(to) || record(from)) return nonAtomic(signatureType(to)) == signatureType(from);
     if (nullType(to)) return nullLiteral(from);
     if (!pointer(to)) return !pointerOrNull(from) || baseType(to) == BoolType;
     if (nullLiteral(from)) return true;

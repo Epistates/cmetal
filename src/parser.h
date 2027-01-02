@@ -23,7 +23,7 @@ enum Opcode : uint {
     VectorOp, VectorKeep, VectorStore, VectorSave, VectorSaveKeep, VectorForward,
     VectorMemory, LabelAddress, LabelTarget, IndirectJump, ThreadAddress, EnterExpr, ExitExpr, TempOffset
 };
-static_assert(uint(NoreturnSpec) < uint(Literal), "tokens must not overlap IR opcodes");
+static_assert(uint(ConstexprSpec) < uint(Literal), "tokens must not overlap IR opcodes");
 // AllocateArray holds an 8-bit home slot, a 19-bit fixed stride, the
 // log2 alignment when greater than 16, and the empty initializer flag.
 enum : uint { ArrayStrideMask = (1u << 19) - 1, ArrayAlignShift = 27, ZeroAllocation = 1u << 31 };
@@ -32,7 +32,11 @@ struct Op {
     // byte count, a pointer stride or the high word of a literal or case value.
     uint kind, arg, slot, pc;
 };
-enum : uint { VectorHome = 1u << 28, DiscardUpdate = 1u << 16, AtomicNew = 1u << 16, VectorCall = 1u << 19, BuiltinCall = 1u << 30 };
+enum : uint { VectorHome = 1u << 28, DiscardUpdate = 1u << 16, AtomicNew = 1u << 16,
+              AtomicRecord = 1u << 17, VectorCall = 1u << 19, BuiltinCall = 1u << 30 };
+inline uint atomicRecordMode(uint bytes) {
+    return AtomicRecord | (bytes == 1 ? UCharType : bytes == 2 ? UShortType : bytes == 4 ? UIntType : ULongType);
+}
 struct Operator {
     // ':' holds the exit jump and first arm's type. Assignments hold the
     // destination place and type while the right operand is evaluated.
@@ -502,7 +506,7 @@ struct Parser {
         uint parent = typeAt(slot);
         if (k == Arrow && pointer(parent)) parent = pointee(parent);
         else if (k != '.') { fail(BadMember); return; }
-        if (!record(parent)) { fail(BadMember); return; }
+        if (!record(parent) || isAtomic(parent)) { fail(BadMember); return; }
         if (!objectSize(parent)) { fail(IncompleteRecord); return; }
         ++i;
         if (kind() != Ident) { fail(ExpectedName); return; }
@@ -922,8 +926,11 @@ struct Parser {
     void writeValue(uint type, uint place, bool keep, uint copies = 1) {
         uint slot = depth - 1;
         if (record(type)) {
-            if (signatureType(type) != signatureType(typeAt(slot))) { fail(RecordCopy); return; }
-            emit(keep ? CopyKeep : CopyRecord, objectSize(type), slot - 1);
+            if (nonAtomic(signatureType(type)) != signatureType(typeAt(slot))) { fail(RecordCopy); return; }
+            if (isAtomic(type)) {
+                if (!unevaluated) result.addressed = 1;
+                emit(AtomicStore, atomicRecordMode(objectSize(type)) | (keep ? AtomicNew : 0), slot - 1);
+            } else emit(keep ? CopyKeep : CopyRecord, objectSize(type), slot - 1);
         } else {
             convert(slot, type);
             if (complexType(type)) emit(keep ? PairStoreKeep : PairStore, baseType(type), slot - 1);
@@ -974,9 +981,18 @@ struct Parser {
     // Arguments always need a private copy across later argument effects.
     void captureRecord(REF uint &used, bool argument = false) {
         uint slot = depth - 1, t = typeAt(slot);
-        if (unevaluated || !record(t) || (!argument && !isVolatile(t))) return;
+        if (!record(t) || (!argument && !isVolatile(t))) return;
+        if (unevaluated) {
+            if (isAtomic(t)) scratch->values[slot] = Expr{nonAtomic(signatureType(t)), None, 0};
+            return;
+        }
         uint bytes = objectSize(t);
-        emit(CaptureRecord, bytes, slot);
+        if (isAtomic(t)) {
+            // A whole record read is a single acquire. Save its value
+            // immediately, before a later argument can change the object.
+            emit(AtomicLoad, atomicRecordMode(bytes), slot);
+            scratch->values[slot] = Expr{nonAtomic(signatureType(t)), None, 0};
+        } else emit(CaptureRecord, bytes, slot);
         callStorage(used, bytes, t);
         result.addressed = 1;
     }
@@ -1003,6 +1019,7 @@ struct Parser {
     MC_NOINLINE void reduce(bool keep, REF uint &used) {
         Operator op = scratch->operators[--pending];
         if (op.kind == ',' || op.kind == ':' || op.kind == VoidCast) captureRecord(used);
+        if (op.kind == '=' && record(op.base)) captureRecord(used, keep && isAtomic(op.base));
         if (op.kind == ',') {
             // The right operand undergoes lvalue conversion and array
             // decay. Even a literal zero here is no longer a null constant.
@@ -1177,7 +1194,7 @@ struct Parser {
         } else if (v.arrayOffset != None) {
             push(ArrayAddress, v.arrayOffset, v.type, record(v.type) ? Indirect : None, v.arraySize);
             if (!result.diag.error && shortVector(v.type)) ir[result.ops - 1].pc = vectorHome(v.type);
-        } else if (isAtomic(v.type)) {
+        } else if (isAtomic(v.type) && !record(v.type)) {
             push(LocalAddress, var, v.type + Pointer);
             if (!result.diag.error) indirect(depth - 1);
         }
@@ -1227,7 +1244,7 @@ struct Parser {
         depth = at;
         push(k, baseType(a) | (baseType(b) << 8) | (baseType(out) << 16), BoolType);
     }
-    MC_NOINLINE void invokeAtomic(uint k, uint at) {
+    MC_NOINLINE void invokeAtomic(uint k, uint at, REF uint &used) {
         bool gnu = gnuAtomic(k), after = gnu && k >= GnuAddFetch;
         bool byte = k == AtomicTestSet || k == AtomicClear;
         if (gnu) k = after ? AtomicAdd + (k - GnuAddFetch) : AtomicLoad + (k - GnuLoad);
@@ -1263,7 +1280,7 @@ struct Parser {
                 if (gnu && !scalar(typeAt(at + 3))) return;
             }
             if (k >= AtomicAdd && k <= AtomicNand) {
-                if (booleanType(t)) { fail(BadType); return; }
+                if (booleanType(t) || record(t)) { fail(BadType); return; }
                 if (pointer(t) && !gnu) stride = atomicStride(k, t, at + 1);
                 else convert(at + 1, pointer(t) ? SizeType : t);
             } else if (k != AtomicLoad && !byte) convert(at + (k == AtomicCAS ? 2 : 1), t);
@@ -1280,9 +1297,10 @@ struct Parser {
                           k == AtomicCAS || k == AtomicTestSet ? BoolType : t;
         // Only the memory representation goes into the instruction. Retain
         // the full pointer or enum type in the expression for later uses.
-        uint mode = pointer(t) ? ULongType : baseType(t);
+        uint mode = record(t) ? atomicRecordMode(objectSize(t)) : pointer(t) ? ULongType : baseType(t);
         push(k, mode | (after ? AtomicNew : 0), resultType);
-        if (!result.diag.error) ir[result.ops - 1].pc = stride;
+        if (record(resultType) && !unevaluated) callStorage(used, objectSize(resultType), resultType);
+        else if (!result.diag.error) ir[result.ops - 1].pc = stride;
     }
     MC_NOINLINE void invoke(Operator open, REF uint &used) {
         if (open.arg & BuiltinCall) {
@@ -1318,7 +1336,7 @@ struct Parser {
                 depth = open.base;
                 push(PairMake, type, type | 1);
             } else if (overflowBuiltin(k)) invokeOverflow(k, open.base);
-            else invokeAtomic(k, open.base);
+            else invokeAtomic(k, open.base, used);
             return;
         }
         DEV const Symbol &f = callTarget(records, fs, open.arg);
@@ -2007,7 +2025,8 @@ struct Parser {
                     DEV Frame &group = scratch->frames[frames - 1];
                     group.selector = genericControl(typeAt(base));
                     group.caseEnd = used;
-                } else if (context == DiscardExpr || context == YieldExpr) {
+                } else if (context == DiscardExpr || context == YieldExpr ||
+                           (record(typeAt(base)) && isAtomic(typeAt(base)))) {
                     captureRecord(used);
                     if (result.ops && ir[result.ops - 1].kind == Update)
                         ir[result.ops - 1].arg |= DiscardUpdate;

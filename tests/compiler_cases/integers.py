@@ -59,6 +59,33 @@ def atomic_pointers():
     print("ok   atomic pointer strides, signed displacements, compare exchange and concurrent mixed callers")
 
 
+def atomic_records():
+    path = ROOT / "tests/atomic_records.c"
+    for i, tool in enumerate((CLANG + ["-O2"], CC + ["-O0"], CC + ["-O3"])):
+        run(*tool, "-std=c11", "-c", path, "-o", f"record{i}.o")
+        run(*tool, "-std=c11", "-DDRIVER", "-c", path, "-o", f"driver{i}.o")
+    for i in range(3):
+        for j in range(3):
+            run(*CLANG, f"driver{i}.o", f"record{j}.o", "-o", "records")
+            run("./records")
+    header = "#include <stdatomic.h>\nstruct S { int a, b; }; typedef _Atomic(struct S) Pair;\n"
+    for code in (
+        "struct A { char x[3]; }; _Atomic(struct A) a;",
+        "struct A { char x[16]; }; _Atomic(struct A) a;",
+        "struct A { int n; char data[]; }; _Atomic(struct A) a;",
+        "_Atomic(struct Unknown) a;",
+        "struct __attribute__((packed)) A { char b; Pair a; };",
+        "int f(Pair *p){return p->a;}",
+        "void f(Pair *p){atomic_fetch_add(p,1);}",
+        "void f(Pair *p){atomic_store(p,3);}",
+        "struct T { long n; }; void f(Pair *p, struct T t){atomic_store(p,t);}",
+        "void f(Pair *p, long *e, struct S v){atomic_compare_exchange_strong(p,e,v);}",
+        "void f(const Pair *p, struct S v){atomic_store(p,v);}",
+    ):
+        run(*CC, "-std=c11", "-c", source("bad.c", header + code), fails=True)
+    print("ok   atomic records at four widths, alignment, snapshots and concurrent CAS across nine mixed builds")
+
+
 def atomic_integers():
     source("atom.h", r'''
 #include <stdatomic.h>

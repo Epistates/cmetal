@@ -580,6 +580,8 @@ struct Arm64 {
                         if (args.bytes > outgoing) outgoing = alignTo(args.bytes, 16);
                     }
                 } else if (op.kind == CaptureRecord) bytes = op.arg;
+                else if ((op.kind == AtomicLoad || op.kind == AtomicExchange) && (op.arg & AtomicRecord))
+                    bytes = 1u << widthShift(op.arg);
                 else if (op.kind == VectorMemory) bytes = vectorMemoryBytes(op.arg);
                 else if (op.kind >= PairRead && op.kind <= VectorKeep) {
                     uint count = outer + op.slot + 1 + uint(op.kind == PairReadKeep || op.kind == VectorKeep);
@@ -1441,6 +1443,15 @@ struct Arm64 {
     void atomicWrite(uint scale, uint base, uint value) {
         word32(0x089ffc00u | (scale << 30) | (base << 5) | value); // stlr
     }
+    // Record expressions carry addresses. Keep the returned object
+    // representation in the same expression arena as other call results.
+    void atomicResult(Op op, uint reg) {
+        if (op.arg & AtomicRecord) {
+            address(16, workBase + op.pc);
+            writeMemory(widthShift(op.arg), 16, reg);
+            save(op.slot, 16);
+        } else save(op.slot, reg);
+    }
     MC_NOINLINE void atomicOp(Op op) {
         if (op.kind == AtomicFence) { word32(0xd5033bbfu); return; } // dmb ish
         // The parser forces stack homes for leaf arguments. x0..x5 are
@@ -1448,19 +1459,27 @@ struct Arm64 {
         move(0, read(op.slot, 15));
         if (op.kind == AtomicLoad) {
             atomicRead(op.arg, 0, 2);
-            save(op.slot, 2);
+            atomicResult(op, 2);
             return;
         }
         if (op.kind == AtomicClear) { atomicWrite(0, 0, 31); return; } // stlrb wzr, [x0]
         if (op.kind == AtomicTestSet) word32(0x52800021u); // mov w1, #1
         else move(1, read(op.slot + 1, 15));
         uint scale = widthShift(op.arg), size = scale << 30;
-        if (op.kind == AtomicStore) { atomicWrite(scale, 0, 1); return; }
+        if (op.kind == AtomicStore) {
+            if (op.arg & AtomicRecord) {
+                readMemory(scale | 4, 1, 2);
+                atomicWrite(scale, 0, 2);
+                if (op.arg & AtomicNew) save(op.slot, 1);
+            } else atomicWrite(scale, 0, 1);
+            return;
+        }
         uint sf = scale == 3 ? 0x80000000u : 0;
         if (op.kind == AtomicCAS) {
             // A weak operation may also retry on a lost reservation.
             // Only a value mismatch writes to *expected.
             move(5, read(op.slot + 2, 15));
+            if (op.arg & AtomicRecord) readMemory(scale | 4, 5, 5);
             readMemory(scale | 4, 1, 3);
             word32(0x085ffc02u | size); // retry: ldaxr w2, [x0]
             word32(0x6b03005fu | sf);   // cmp w2, w3
@@ -1475,6 +1494,7 @@ struct Arm64 {
             save(op.slot, 2);
             return;
         }
+        if (op.arg & AtomicRecord) readMemory(scale | 4, 1, 1);
         // Scale the signed element count once, before taking the
         // reservation. A failed exclusive store retries the update only.
         if ((op.kind == AtomicAdd || op.kind == AtomicSub) && op.pc > 1) {
@@ -1504,7 +1524,7 @@ struct Arm64 {
         }
         uint result = op.arg & AtomicNew ? 3 : 2;
         if (scale < 2) narrow(op.arg, result, result);
-        save(op.slot, result);
+        atomicResult(op, result);
     }
     // Load or store exactly the bytes intersecting a bit-field. A
     // three-byte range, for example, uses a halfword and a byte. For

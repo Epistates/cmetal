@@ -231,6 +231,7 @@ def codegen_tests():
     floating.half_precision()
     integers.atomic_integers()
     integers.atomic_pointers()
+    integers.atomic_records()
     integers.gnu_atomics()
     integers.integer_formats()
     integers.declaration_units()

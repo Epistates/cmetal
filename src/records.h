@@ -852,7 +852,7 @@ MC_NOINLINE inline Diagnostic layoutFields(DEV Records *r, DEV const uchar *src,
                         if (!tag.isUnion || extent) return issue(ts[name], BadFlexible);
                         tag.flexible = 1;
                     }
-                    alignment = inner.alignment;
+                    if (!isAtomic(leaf)) alignment = inner.alignment;
                     tag.memberQualifiers |= inner.memberQualifiers;
                 }
                 if (!validAlignment(attrs.alignment, alignment)) return issue(ts[name], BadAlignment);
