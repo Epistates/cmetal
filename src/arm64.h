@@ -618,6 +618,7 @@ struct Arm64 {
         if (frame & 4095) word32(0xd10003ffu | ((frame & 4095) << 10));
         if (body.dynamicArrays) word32(0x910003f3u); // mov x19, sp
         if (indirectResult) store(8, hiddenSlot());
+        preserveLocals(false);
         if (!stackLocals()) {
             // Scalar arguments in a leaf can use x0..x7 as local
             // slots. Mixed signatures arrive in two packed banks.
@@ -636,7 +637,6 @@ struct Arm64 {
             }
             return;
         }
-        preserveLocals(false);
 
         Arguments args = {};
         for (uint j = 0; j < f.arity; ++j) {
@@ -2156,11 +2156,12 @@ inline void lowerFunction(DEV const Symbol *fs, DEV Body *bodies, DEV Op *ir,
             if (summarize && !f.local && !a.body.references)
                 a.body.leaf = prepareLeaf(fs[id], a.body, a.ir, true);
         }
-        a.allocated = savedLocals(a.ir, a.body, f, a.code, a.limit);
-        optimizeFunction(a.ir, a.body.ops);
+        // Inlining or tail selection can leave the caller free to use
+        // x0..x7. Locals above those slots can still be hot in a loop.
         if (siblingCalls) a.selectTails(f, optimize >= 2);
-        if (a.tails == a.body.calls) a.allocated = 0;
-        a.sharedExit = a.linkBytes() != 0;
+        a.allocated = savedLocals(a.ir, a.body, f, a.code, a.limit, a.stackLocals() ? 0 : 8);
+        optimizeFunction(a.ir, a.body.ops);
+        a.sharedExit = a.linkBytes() != 0 || a.allocated != 0;
     }
     a.generate(f, optimize, ir);
     a.body.tailCalls = a.tails;

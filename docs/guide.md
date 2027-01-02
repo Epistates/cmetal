@@ -97,7 +97,7 @@ For a clean rebuild, use a fresh checkout or source extraction. `make clean` rem
 
 ## Choose the generated code
 
-At the default `-O1`, CMetal inlines short private helpers, selects arm64 immediates and scaled loads, combines comparisons with branches, uses `tbz` and `tbnz` for single-bit tests and favors frequently read loop variables when assigning registers across calls. For fixed lists of up to eight integer or pointer parameters, the compiler can compute arguments directly into x0 through x7. A call immediately returned without conversion can keep its result in the ABI registers. It skips private definitions unreachable from exports, `used` symbols or named sections. A helper whose address escapes retains a standalone copy.
+At the default `-O1`, CMetal inlines short private helpers, selects arm64 immediates and scaled loads, combines comparisons with branches, uses `tbz` and `tbnz` for single-bit tests and favors frequently used loop variables when assigning registers. A loop can keep these variables in registers even when inlining removes its last call. For fixed lists of up to eight integer or pointer parameters, the compiler can compute arguments directly into x0 through x7. A call immediately returned without conversion can keep its result in the ABI registers. It skips private definitions unreachable from exports, `used` symbols or named sections. A helper whose address escapes retains a standalone copy.
 
 Scalar math can keep values in floating point registers between operations. CMetal preserves individual rounding steps. For example, `x - y*z` can use one multiply and one subtraction directly on the incoming arguments. See [arm64 register selection](architecture.md#arm64-instruction-selection-and-registers) for the conditions.
 

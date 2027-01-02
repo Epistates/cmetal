@@ -684,15 +684,15 @@ MC_NOINLINE inline uint prepareLeaf(DEV const Symbol &f, REF const Body &body, D
     return size <= (defer ? MaxLeafOps : 6u) ? (span << 8) | size : 0;
 }
 
-// Assign heavily used, non-escaping scalar slots to x20..x27 in functions
-// with calls. Score all scopes that reuse a slot together. The unfilled
-// instruction buffer supplies scratch space private to this worker.
+// Assign hot, non-escaping local slots to x20..x27. Skip any slots that
+// already live in x0..x7. Score all scopes that reuse a slot together.
+// Use the unfilled instruction buffer as scratch space.
 MC_NOINLINE inline U64 savedLocals(DEV Op *ir, REF const Body &body, REF const Symbol &f,
-                                   DEV uint *score, uint capacity) {
+                                   DEV uint *score, uint capacity, uint firstSlot) {
     static_assert(MaxLocals < 255, "one-based register assignment must fit in a byte");
-    if (!body.calls || body.locals > capacity) return 0;
+    if (body.locals <= firstSlot || body.locals > capacity) return 0;
     constexpr uint selected = None - 1;
-    for (uint j = 0; j < body.locals; ++j) {
+    for (uint j = firstSlot; j < body.locals; ++j) {
         bool fixed = (body.volatileSlots[j / 32] >> (j & 31)) & 1;
         if (j < f.arity && (isVolatile(f.types[j]) || indirectValue(f.types[j]))) fixed = true;
         score[j] = fixed ? None : 0;
@@ -720,7 +720,7 @@ MC_NOINLINE inline U64 savedLocals(DEV Op *ir, REF const Body &body, REF const S
             ++depth;
         }
         uint var = op.arg & 255;
-        if (var < body.locals && score[var] != None) {
+        if (var >= firstSlot && var < body.locals && score[var] != None) {
             if (op.kind == LocalAddress || op.kind == AllocateArray) score[var] = None;
             else if (op.kind == Load || op.kind == Store || op.kind == Update)
                 score[var] += 1u << (depth < 3 ? 2 * depth : 6);
@@ -729,7 +729,7 @@ MC_NOINLINE inline U64 savedLocals(DEV Op *ir, REF const Body &body, REF const S
     }
     for (uint n = 0; n < 8; ++n) {
         uint best = 2, slot = None;
-        for (uint j = 0; j < body.locals; ++j) {
+        for (uint j = firstSlot; j < body.locals; ++j) {
             if (score[j] > best && score[j] < selected) {
                 slot = j;
                 best = score[j];
@@ -740,7 +740,7 @@ MC_NOINLINE inline U64 savedLocals(DEV Op *ir, REF const Body &body, REF const S
     }
     // Store the chosen slots in increasing order, one byte per register.
     U64 assigned = 0;
-    for (uint j = body.locals; j; --j)
+    for (uint j = body.locals; j > firstSlot; --j)
         if (score[j - 1] == selected) assigned = (assigned << 8) | j;
     return assigned;
 }

@@ -427,6 +427,7 @@ unsigned long pressure(unsigned n) {
     harness = source("pressure.c", r"""
 #include <stdio.h>
 unsigned long mix(unsigned long x,int *p){ *p+=7; return x*4123+*p; }
+unsigned long finish(unsigned long x){ return (x^4123)|1; }
 unsigned long check_saved(unsigned n);
 int main(void) {
     unsigned inputs[]={0,1,4,17,99,1025};
@@ -454,6 +455,47 @@ int main(void) {
     assert sorted(r for a, b, _ in saves for r in (a, b) if r) == [f"x{r}" for r in range(20, 28)]
     assert len(re.findall(r"\bret\b", asm)) == 1
     print("ok   x19 through x28 preserved across mixed Clang calls, early returns, VLAs and register pressure")
+    saved_leaf_registers(harness, check)
+
+
+def saved_leaf_registers(harness, check):
+    # With no regular calls, x0..x7 can hold eight live values. The
+    # following slots still benefit from saved registers. Exercise both
+    # a leaf after inlining and a remaining sibling call on one exit.
+    for tail in (False, True):
+        leaf = source("leaf.c", """
+typedef unsigned long W;
+W finish(W x);
+static W step(W x, W y) { return x+y+y; }
+W pressure(unsigned n) {
+    W a=n+11,b=n+12,c=n+13,d=n+14,e=n+15,f=n+16,g=n+17;
+    W u=n+1,v=n+2,w=n+3,x=n+4,y=n+5,z=n+6,p=n+7,q=n+8;
+    if (!n) return q|1;
+    do {
+        u=step(u,v); v=step(v,w); w=step(w,x); x=step(x,y);
+        y=step(y,z); z=step(z,p); p=step(p,q); q=step(q,u);
+        if (n==13) return (u^b)|1;
+    } while (--n);
+    u=(u+v+w+x+y+z+p+q)^(a+b+c+d+e+f+g);
+    return """ + ("finish(u)" if tail else "u|1") + """;
+}
+""")
+        run(*CLANG, "-O2", leaf, harness, check, "-o", "leaf_ref")
+        expected = run("./leaf_ref").stdout
+        for level in ("-O1", "-O2", "-O3"):
+            run(*CC, level, "-c", leaf)
+            run(*CLANG, "-O2", "leaf.o", harness, check, "-o", "leaf")
+            assert run("./leaf").stdout == expected
+            body = run("otool", "-tv", "leaf.o").stdout.split("_pressure:", 1)[1].split("\n_", 1)[0]
+            assert not re.search(r"\bbl\b", body), body
+            assert ("_finish" in run("nm", "-u", "leaf.o").stdout) == tail, body
+            # Only prologue and exit sequences should access the stack.
+            accesses = [line for line in body.splitlines() if "[sp" in line]
+            assert len(accesses) == (12 if tail else 8), body
+            for r in range(20, 28, 2):
+                assert len(re.findall(rf"\bstp\s+x{r}, x{r+1},", body)) == 1, body
+                assert len(re.findall(rf"\bldp\s+x{r}, x{r+1},", body)) == 1 + tail, body
+    print("ok   inlined loops keep hot locals in registers across early returns and sibling exits")
 
 
 def loop_registers():
