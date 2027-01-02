@@ -82,6 +82,7 @@ struct Arm64 {
     uint relocLimit = 0;
     uint pairBase = 0;
     uint held = 0; // suspended expression slots below the current block
+    uint fpParameters = 0; // eight four-bit fields, v0..v7 plus one
 
     // Most source tokens contribute at most one relocation. An assembly
     // template can call the same symbol repeatedly, so check the actual
@@ -157,16 +158,64 @@ struct Arm64 {
         load(tmp, body.locals + held + slot);
         return tmp;
     }
+    uint operandField(uint bindings, bool right) const {
+        return (bindings >> (right ? RightReg : LeftReg)) & 31;
+    }
     uint input(uint slot, uint regs, bool right = false) {
-        uint field = (regs >> (right ? RightReg : LeftReg)) & 31;
+        uint field = operandField(regs, right);
         return field ? field - 1 : read(slot + uint(right), 15 + uint(right));
     }
-    void useLocal(DEV Op &from, REF Op &op, bool right) {
-        if (from.kind != Load || from.slot != op.slot + uint(right)) return;
-        // Loads of narrow register locals also perform a conversion.
-        if (widthShift(from.arg >> 8) < 2) return;
-        uint reg = localRegister(from.arg & 255);
-        if (reg == None) return;
+    // FP inputs use the operand field for an incoming register, or
+    // v16 for the preceding result. Keep the output in v16 or return it
+    // in v0. All four bits lie below the control flow marks.
+    enum : uint {
+        LeftFP = 1u << 26, RightFP = 1u << 27, KeepFP = 1u << 28, ReturnFP = 1u << 29,
+        OutputFP = KeepFP | ReturnFP, BoundOutput = (31u << OutputReg) | OutputFP
+    };
+    static_assert((31u << OutputReg) < LeftFP && ReturnFP < Reachable, "binding bits");
+    bool arithmetic(uint k) const {
+        return k == '+' || k == '-' || k == '*' || k == '/';
+    }
+    uint realResult(Op op) const {
+        uint k = op.kind & OpcodeMask;
+        if (k == Load && parameterFP(op.arg & 255)) return scalarFPClass(op.arg >> 8);
+        uint type = k == ConvertReal ? op.arg >> 8 : arithmetic(k) ? op.arg : 0;
+        return scalarFPClass(type);
+    }
+    uint realInputClass(Op op) const {
+        uint k = op.kind & OpcodeMask;
+        if (k == ConvertReal) return scalarFPClass(op.arg & BaseMask);
+        return arithmetic(k) || comparison(k) || k == CompareFlags ? scalarFPClass(op.arg) : 0;
+    }
+    uint parameterFP(uint slot) const {
+        return slot < 8 ? (fpParameters >> (4 * slot)) & 15 : 0;
+    }
+    void bindInput(DEV Op &from, REF Op &op, bool right) {
+        if (from.slot != op.slot + uint(right)) return;
+        uint reg;
+        if (from.kind == Load) {
+            uint var = from.arg & 255, type = from.arg >> 8;
+            uint field = parameterFP(var);
+            if (field) {
+                if (scalarFPClass(type) != realInputClass(op)) return;
+                op.kind |= right ? RightFP : LeftFP;
+                reg = field - 1;
+            } else {
+                // A narrow load also performs a conversion.
+                if (widthShift(type) < 2) return;
+                reg = localRegister(var);
+                if (reg == None) return;
+            }
+        } else if (from.kind == MoveTemp && !stacked(from.arg)) {
+            reg = dest(from.arg);
+        } else {
+            uint need = realInputClass(op);
+            if (need && need == realResult(from)) {
+                from.kind |= KeepFP;
+                op.kind |= right ? RightFP : LeftFP;
+            }
+            return;
+        }
         op.kind |= (reg + 1) << (right ? RightReg : LeftReg);
         from.kind = NoOp;
     }
@@ -334,14 +383,14 @@ struct Arm64 {
             uint k = prior.kind & OpcodeMask;
             if (k == NoOp) continue;
             uint reg = f.arity - count - 1;
-            if (prior.slot != base + reg || (prior.kind >> OutputReg) || !scalarResult(prior)) break;
+            if (prior.slot != base + reg || (prior.kind & BoundOutput) || !scalarResult(prior)) break;
             if (!stackLocals()) {
                 // A tail-only function can keep locals in x0..x7. Do
                 // not overwrite one before the remaining producers read
                 // it, including loads folded into arithmetic operands.
                 if (reads & (1u << reg)) break;
                 if (k == Load && (prior.arg & 255) < 8) reads |= 1u << (prior.arg & 255);
-                uint left = (prior.kind >> LeftReg) & 31, right = (prior.kind >> RightReg) & 31;
+                uint left = operandField(prior.kind, false), right = operandField(prior.kind, true);
                 if (left) reads |= 1u << (left - 1);
                 if (right) reads |= 1u << (right - 1);
             }
@@ -386,13 +435,18 @@ struct Arm64 {
                 bool assignment = op.kind == Store && !op.pc;
                 if (op.kind == Invoke || op.kind == InvokeDiscard || op.kind == TailCall)
                     directArguments(j, first, op);
-                else if (op.kind == Ret && (prev.kind & OpcodeMask) == Invoke && !prev.slot &&
+                else if (op.kind == Ret && resultFP && !resultBytes && !op.arg &&
+                         prev.slot == op.slot && resultFP == realResult(prev)) {
+                    prev.kind |= ReturnFP;
+                    op.arg = 1;
+                } else if (op.kind == Ret && (prev.kind & OpcodeMask) == Invoke && !prev.slot &&
                     (resultBytes <= 16 || resultFP)) {
                     // No intervening conversion. The call already returned
                     // in x0, x0/x1 or v0..v3. Keep those registers intact.
                     prev.kind = (prev.kind & ~OpcodeMask) | InvokeDiscard;
                     op.arg = 1;
-                } else if ((result || assignment) && prev.slot == op.slot && scalarResult(prev)) {
+                } else if ((result || assignment) && prev.slot == op.slot &&
+                           (prev.kind == MoveTemp || scalarResult(prev))) {
                     uint reg = result ? 0 : localRegister(op.arg & 255);
                     if (reg != None) {
                         prev.kind |= (reg + 1) << OutputReg;
@@ -408,30 +462,41 @@ struct Arm64 {
                     op.pc = bitBranch(prev.pc - 1, op.kind == JumpNonzero || op.kind == JumpNonzero64);
                     op.kind = TestBit | (prev.kind & (31u << LeftReg));
                     prev.kind = NoOp;
-                } else if (prev.kind == Literal && pairInput(op.kind) &&
-                           prev.slot == op.slot + 1 && prior != None) {
-                    // A materialized right constant cannot change the left local.
-                    useLocal(ir[prior], op, false);
-                } else if (prev.kind == Load) {
-                    if (op.kind == Update && (op.arg & DiscardUpdate) &&
-                        prev.slot == op.slot && (prev.arg & 255) == (op.arg & 255)) {
-                        uint t = (op.arg >> 8) & 63;
-                        uint reg = localRegister(op.arg & 255);
-                        uint field = addField(op.pc);
-                        if (reg != None && !floating(t) && widthShift(t) >= 2 && field != None) {
-                            uint add = op.arg & (1u << 14) ? 0x51000000u : 0x11000000u;
-                            if (wideType(t)) add |= 0x80000000u;
-                            op.kind = RegisterUpdate;
-                            op.arg = add | field | (reg << 5) | reg;
-                            prev.kind = NoOp;
+                } else if (pairInput(op.kind)) {
+                    if (prev.slot == op.slot + 1) {
+                        // Only a simple right producer can separate the
+                        // left from its use. Never bypass a temp copy
+                        // that reads or overwrites the other input.
+                        bool simple = prev.kind == Load || prev.kind == Literal ||
+                                      (prev.kind == MoveTemp && prev.arg != op.slot);
+                        bindInput(prev, op, true);
+                        if (simple && prior != None) {
+                            DEV Op &left = ir[prior];
+                            if (left.kind != MoveTemp || left.arg != prev.slot) bindInput(left, op, false);
+                        } else if (fpParameters && !body.inlineCount && (op.kind & RightFP) && prior != None) {
+                            // The right expression can absorb both its
+                            // loads, as in a - b*c. With no inline copies
+                            // it cannot also read the retained left slot.
+                            uint at = prior;
+                            while (at > first && ir[at].kind == NoOp) --at;
+                            if (ir[at].kind == Load) bindInput(ir[at], op, false);
                         }
-                    } else if (pairInput(op.kind) && prev.slot == op.slot + 1) {
-                        // Only the second load separates the first from
-                        // the instruction. Neither can change a local.
-                        useLocal(prev, op, true);
-                        if (prior != None) useLocal(ir[prior], op, false);
-                    } else if (singleInput(op.kind) || op.kind == TestBit || (testJump(op.kind) && !op.pc))
-                        useLocal(prev, op, false);
+                    } else bindInput(prev, op, false);
+                } else if (singleInput(op.kind) || op.kind == ConvertReal ||
+                           op.kind == TestBit || (testJump(op.kind) && !op.pc)) {
+                    bindInput(prev, op, false);
+                } else if (prev.kind == Load && op.kind == Update && (op.arg & DiscardUpdate) &&
+                           prev.slot == op.slot && (prev.arg & 255) == (op.arg & 255)) {
+                    uint t = (op.arg >> 8) & 63;
+                    uint reg = localRegister(op.arg & 255);
+                    uint field = addField(op.pc);
+                    if (reg != None && !floating(t) && widthShift(t) >= 2 && field != None) {
+                        uint add = op.arg & (1u << 14) ? 0x51000000u : 0x11000000u;
+                        if (wideType(t)) add |= 0x80000000u;
+                        op.kind = RegisterUpdate;
+                        op.arg = add | field | (reg << 5) | reg;
+                        prev.kind = NoOp;
+                    }
                 }
             }
             ir[j] = op;
@@ -451,6 +516,19 @@ struct Arm64 {
         if (loadValue) inst |= 0x00400000u;
         for (uint k = 0; k < count; ++k)
             word32(inst | ((first + k) << 10) | (base << 5) | (reg + k));
+    }
+
+    // With no control flow, assignments or calls, the original
+    // floating-point arguments remain live until the return.
+    bool keepFPParameters() const {
+        if (body.calls) return false;
+        for (uint j = 0; j < body.ops; ++j) {
+            uint k = ir[j].kind;
+            if (k != NoOp && k != Ret && k != RetZero && k != MoveTemp &&
+                k != Load && k != Literal && k != ConvertReal &&
+                !singleInput(k) && !pairInput(k)) return false;
+        }
+        return true;
     }
 
     // From low to high: outgoing arguments, locals, spills, saved result
@@ -504,7 +582,8 @@ struct Arm64 {
         for (uint j = 0; j < f.arity; ++j) {
             uint t = f.types[j];
             Argument a = plan.next(records, t);
-            if (indirectValue(t) || isVolatile(t) || a.reg == 8 || a.fp) body.addressed = 1;
+            if (indirectValue(t) || isVolatile(t) || a.reg == 8 ||
+                (a.fp && (!optimized || f.arity > 8))) body.addressed = 1;
             if (indirectValue(t) && a.words) {
                 bool wide = typeAlignment(records, t) > 8;
                 if (wide) workBase = alignTo(workBase, 16);
@@ -539,7 +618,24 @@ struct Arm64 {
         if (frame & 4095) word32(0xd10003ffu | ((frame & 4095) << 10));
         if (body.dynamicArrays) word32(0x910003f3u); // mov x19, sp
         if (indirectResult) store(8, hiddenSlot());
-        if (!stackLocals()) return;
+        if (!stackLocals()) {
+            // Scalar arguments in a leaf can use x0..x7 as local
+            // slots. Mixed signatures arrive in two packed banks.
+            // Work backwards so no move destroys a later GP input.
+            if (plan.fpRegs) {
+                bool keep = keepFPParameters();
+                for (uint j = f.arity; j; ) {
+                    uint t = f.types[--j];
+                    if (!floating(t)) move(j, --plan.regs);
+                    else {
+                        if (keep) fpParameters |= plan.fpRegs << (4 * j);
+                        else fromFP(j, plan.fpRegs - 1, t);
+                        --plan.fpRegs;
+                    }
+                }
+            }
+            return;
+        }
         preserveLocals(false);
 
         Arguments args = {};
@@ -738,28 +834,37 @@ struct Arm64 {
         uint inst = halfPrecision(type) ? 0x1ee60000u : wideType(type) ? 0x9e660000u : 0x1e260000u;
         word32(inst | (fp << 5) | reg);
     }
-    void convertReal(Op op, uint out) {
+    uint realInput(uint slot, uint type, uint bindings, bool right = false) {
+        if (bindings & (right ? RightFP : LeftFP)) {
+            uint field = operandField(bindings, right);
+            return field ? field - 1 : 16;
+        }
+        // Preserve operand order. The right input may already occupy v16.
+        uint reg = right || (bindings & RightFP) ? 17 : 16;
+        toFP(reg, input(slot, bindings, right), type);
+        return reg;
+    }
+    void convertReal(Op op, uint out, uint bindings) {
         uint from = op.arg & BaseMask, to = op.arg >> 8;
-        uint src = read(op.slot, 15);
+        uint destFP = bindings & ReturnFP ? 0 : 16;
         if (!floating(from)) {
-            uint inst = unsignedInteger(from) ? 0x1e230010u : 0x1e220010u; // ucvtf/scvtf
+            uint inst = unsignedInteger(from) ? 0x1e230000u : 0x1e220000u; // ucvtf/scvtf
             if (wideType(from)) inst |= 0x80000000u;
-            inst |= precisionBits(to);
-            word32(inst | (src << 5));
+            uint src = input(op.slot, bindings);
+            word32(inst | precisionBits(to) | (src << 5) | destFP);
         } else {
-            toFP(16, src, from);
+            uint src = realInput(op.slot, from, bindings);
             if (!floating(to)) {
-                uint inst = unsignedInteger(to) ? 0x1e390200u : 0x1e380200u; // fcvtzu/fcvtzs
+                uint inst = unsignedInteger(to) ? 0x1e390000u : 0x1e380000u; // fcvtzu/fcvtzs
                 if (wideType(to)) inst |= 0x80000000u;
-                inst |= precisionBits(from);
-                word32(inst | out);
+                word32(inst | precisionBits(from) | (src << 5) | out);
                 if (widthShift(to) < 2) narrow(to, out, out);
                 return;
             }
             // The destination precision field in FCVT is seven bits lower.
-            word32(0x1e224210u | precisionBits(from) | (precisionBits(to) >> 7));
+            word32(0x1e224000u | precisionBits(from) | (precisionBits(to) >> 7) | (src << 5) | destFP);
         }
-        fromFP(out, 16, to);
+        if (!(bindings & OutputFP)) fromFP(out, 16, to);
     }
     void pairMemory(uint base, uint reg, uint type, bool loadValue) {
         // ldp/stp sN,sN+1 or dN,dN+1, [base]
@@ -1024,27 +1129,30 @@ struct Arm64 {
         }
         savePair(slot, t);
     }
-    void realBinary(Op op, uint a, uint b, uint out) {
-        uint precision = precisionBits(op.arg);
-        toFP(16, a, op.arg);
-        toFP(17, b, op.arg);
+    uint realOperands(Op op, uint bindings) {
+        uint left = realInput(op.slot, op.arg, bindings);
+        uint right = realInput(op.slot, op.arg, bindings, true);
+        return precisionBits(op.arg) | (right << 16) | (left << 5);
+    }
+    void realBinary(Op op, uint out, uint bindings) {
+        uint operands = realOperands(op, bindings);
         if (comparison(op.kind)) {
-            word32(precision | 0x1e312200u); // fcmp
+            word32(operands | 0x1e202000u); // fcmp
             setCondition(conditionCode(op.kind, op.arg), out);
             return;
         }
-        uint inst = op.kind == '+' ? 0x1e312a10u : op.kind == '-' ? 0x1e313a10u :
-                    op.kind == '*' ? 0x1e310a10u : 0x1e311a10u;
-        word32(inst | precision);
-        fromFP(out, 16, op.arg);
+        uint inst = op.kind == '+' ? 0x1e202800u : op.kind == '-' ? 0x1e203800u :
+                    op.kind == '*' ? 0x1e200800u : 0x1e201800u;
+        word32(inst | operands | (bindings & ReturnFP ? 0 : 16));
+        if (!(bindings & OutputFP)) fromFP(out, 16, op.arg);
     }
     void binary(Op op, uint out, uint regsForOp) {
-        uint a = input(op.slot, regsForOp);
-        uint b = input(op.slot, regsForOp, true);
         if (op.kind != OffsetPlus && op.kind != OffsetMinus && op.kind != Distance && floating(op.arg)) {
-            realBinary(op, a, b, out);
+            realBinary(op, out, regsForOp);
             return;
         }
+        uint a = input(op.slot, regsForOp);
+        uint b = input(op.slot, regsForOp, true);
         uint regs = (b << 16) | (a << 5);
         uint sf = wideType(op.arg) ? 0x80000000u : 0;
         bool u = unsignedInteger(op.arg) || op.arg == Pointer;
@@ -1538,7 +1646,12 @@ struct Arm64 {
                 for (uint j = 0; j < op.arg && j < 7; ++j) load(8 + j, body.locals + held + j);
                 return;
             case TempOffset: held = op.arg; return;
-            case MoveTemp: save(op.slot, read(op.arg, 15)); return;
+            case MoveTemp: {
+                uint reg = read(op.arg, 15);
+                if (output) move(d, reg);
+                else save(op.slot, reg);
+                return;
+            }
             case AsmBarrier: return;
             case AsmCall: relocation(op.arg); word32(0x94000000u); return;
             case AsmEdges:
@@ -1574,13 +1687,11 @@ struct Arm64 {
                 setCondition(op.pc, d);
                 break;
             case CompareFlags: {
-                uint a = input(op.slot, bindings);
-                uint b = input(op.slot, bindings, true);
-                if (floating(op.arg)) {
-                    toFP(16, a, op.arg);
-                    toFP(17, b, op.arg);
-                    word32(precisionBits(op.arg) | 0x1e312200u);
-                } else word32((wideType(op.arg) ? 0xeb00001fu : 0x6b00001fu) | (b << 16) | (a << 5));
+                if (floating(op.arg)) word32(realOperands(op, bindings) | 0x1e202000u);
+                else {
+                    uint a = input(op.slot, bindings), b = input(op.slot, bindings, true);
+                    word32((wideType(op.arg) ? 0xeb00001fu : 0x6b00001fu) | (b << 16) | (a << 5));
+                }
                 return;
             }
             case LabelAddress:
@@ -1655,8 +1766,11 @@ struct Arm64 {
             }
             case Load: {
                 uint var = op.arg & 255, t = op.arg >> 8;
-                uint reg = localRegister(var);
-                if (reg == None)
+                uint field = parameterFP(var), reg = localRegister(var);
+                if (field) {
+                    if (!(bindings & ReturnFP)) fromFP(d, field - 1, t);
+                    else if (field != 1) word32(0x1e204000u | precisionBits(t) | ((field - 1) << 5)); // fmov to v0
+                } else if (reg == None)
                     readMemory(indirectValue(t) ? 3 : loadMode(t), frameBase(), d, outgoing + var * 8);
                 else {
                     move(d, reg);
@@ -1814,7 +1928,7 @@ struct Arm64 {
                 break;
             }
             case Narrow: narrow(op.arg, input(op.slot, bindings), d); break;
-            case ConvertReal: convertReal(op, d); break;
+            case ConvertReal: convertReal(op, d, bindings); break;
             case Extend: {
                 uint r = input(op.slot, bindings);
                 // A w-register write clears the high word, even for mov wD,wD.
@@ -1905,7 +2019,7 @@ struct Arm64 {
             case RetZero: returnValue(true); return;
             default: binary(op, d, bindings); break;
         }
-        if (!output) save(op.slot, d);
+        if (!output && !(bindings & OutputFP)) save(op.slot, d);
     }
     // Long conditional branches reserve a second word during lowering.
     // Shorten them before fixing any displacements. A backward target

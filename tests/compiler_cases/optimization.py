@@ -611,6 +611,98 @@ int main(void){
     print("ok   repeated integer and floating arguments, products, conversions and cross-file calls")
 
 
+def scalar_chains():
+    # Keep each rounding point. Include subnormals, a NaN payload and
+    # a product whose rounded value differs from a fused multiply-add.
+    unit = source("chains.c", """
+double right(double x,double y,double z){return x-y*z;}
+long double mixed(double x,long double y,double z){return y-(x/z);}
+float left(float x,float y,float z){return x*y+z;}
+double convert(int n,double y){return (double)(float)(n*y);}
+double spill(double x,double y,double z){
+    return x-(y-(z-(x-(y-(z-(x-(y-(z-x*y))))))));
+}
+double join(int n,double x,double y,double z){return (n?x+y:y-z)*x;}
+int branch(double x,double y,double z){return x*y<z?3:4;}
+int compare(double x,double y,double z){return x>y-z;}
+double identity(double x){return x;}
+float second(int n,float x,float y){return y;}
+_Float16 third(_Float16 x,int n,_Float16 y,_Float16 z){return z;}
+""")
+    caller = source("check-chains.c", r"""
+#include <stdio.h>
+double right(double,double,double), convert(int,double);
+long double mixed(double,long double,double);
+double spill(double,double,double), join(int,double,double,double);
+float left(float,float,float), second(int,float,float);
+double identity(double);
+_Float16 third(_Float16,int,_Float16,_Float16);
+int branch(double,double,double), compare(double,double,double);
+int main(void){
+    double data[]={0.,-0.,1.,-1.,0x1p-1074,0x1p-149,0x1.000002p0,0x1.fffffcp-1,
+                   0x1.fffffffffffffp100, __builtin_inf(), __builtin_nan("123")};
+    for(int i=0;i<11;++i) for(int j=0;j<11;++j) for(int k=0;k<11;++k){
+        double a=data[i], b=data[j], c=data[k];
+        union {double d; unsigned long u;} r={right(a,b,c)}, v={convert(i,b)},
+            s={spill(a,b,c)}, t={join(k&1,a,b,c)}, u={mixed(a,b,c)};
+        union {float f; unsigned u;} l={left(a,b,c)};
+        printf("%lx %x %lx %lx %lx %lx %d %d %a %a %a\n",r.u,l.u,v.u,s.u,t.u,u.u,
+               branch(a,b,c),compare(a,b,c),identity(a),second(i,b,c),(double)third(a,j,b,c));
+    }
+    return 0;
+}
+""")
+    run(*CLANG, "-c", caller)
+    run(*CLANG, "-ffp-contract=off", "check-chains.o", unit, "-o", "chains-ref")
+    expected = run("./chains-ref").stdout
+    for level in (0, 1, 2, 3):
+        run(*CC, f"-O{level}", "-c", unit)
+        run(*CLANG, "check-chains.o", "chains.o", "-o", "scalar-chains")
+        assert run("./scalar-chains").stdout == expected
+        if level == 1:
+            listing = run("otool", "-tv", "chains.o").stdout
+            for name, expected_ops in (("right", ["fmul", "fsub", "ret"]),
+                                       ("mixed", ["fdiv", "fsub", "ret"]),
+                                       ("identity", ["ret"])):
+                body = listing.split(f"_{name}:\n")[1].split("\n_", 1)[0]
+                ops = re.findall(r"^[0-9a-f]{16}\s+(\w+)", body, re.MULTILINE)
+                assert ops == expected_ops, body
+                if "fsub" in ops:
+                    assert re.search(r"fsub\s+d0,", body), body
+    print("ok   1,331 scalar input triples, bitwise Clang results, separate rounding and register forwarding")
+
+
+def scalar_banks():
+    # Eight arguments cover all 256 ways of interleaving the two
+    # independent banks. A ninth also exercises the frame fallback
+    # when neither incoming bank has spilled a parameter.
+    funcs, calls = [], []
+    real = ["_Float16", "float", "double", "long double"]
+    integer = ["int", "long", "signed char", "unsigned short"]
+    for mask in range(260):
+        n = 8 if mask < 256 else 9
+        bits = mask if n == 8 else (0x055, 0x1aa, 0x001, 0x1ff)[mask-256]
+        types = [(real if bits & (1 << j) else integer)[j % 4] for j in range(n)]
+        signature = ", ".join(f"{t} x{j}" for j, t in enumerate(types))
+        value = " + ".join(f"(double)x{j}*{3**j}" for j in range(n))
+        funcs.append(f"double bank{mask}({signature}){{return {value};}}")
+        args = ",".join(f"i+{7*j}" for j in range(n))
+        calls.append(f'printf("%a\\n",bank{mask}({args}));')
+    code = source("banks.c", "\n".join(funcs))
+    caller = source("call-banks.c", "#include <stdio.h>\n" + "\n".join(f.split("{")[0]+";" for f in funcs)
+                    + "\nint main(void){for(int i=-53;i<=53;i+=7){\n" + "\n".join(calls) + "\n}return 0;}\n")
+    run(*CLANG, "-c", caller)
+    run(*CLANG, "call-banks.o", code, "-o", "banks-ref")
+    expected = run("./banks-ref").stdout
+    for level in (1, 3):
+        run(*CC, f"-O{level}", "-c", code)
+        run(*CLANG, "call-banks.o", "banks.o", "-o", "banks")
+        assert run("./banks").stdout == expected
+        body = run("otool", "-tv", "banks.o").stdout.split("_bank256:")[0]
+        assert not re.search(r"\bsp\b", body), body[:600]
+    print("ok   256 scalar argument bank layouts without frames and four nine-argument fallbacks")
+
+
 def loop_matrix():
     # Vary both ends of the loop independently. Include joins on the
     # first and last operations of a clause, zero trips and empty bodies.

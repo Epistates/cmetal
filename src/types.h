@@ -181,10 +181,13 @@ inline uint typeAlignment(DEV const Records *r, uint type) {
 inline bool validAlignment(Alignment requested, uint natural) {
     return !requested.standard || !requested.bytes || requested.bytes >= natural;
 }
-inline uint fpClass(DEV const Records *r, uint type) {
-    if (record(type)) return r->tags[tagIndex(type)].fp;
-    // Darwin's long double and double use the same representation and ABI.
+// Darwin's long double and double use the same representation and ABI.
+// Use this class for register forwarding as well as argument placement.
+inline uint scalarFPClass(uint type) {
     return floating(type) ? (wideType(type) ? DoubleType : componentType(type)) : 0;
+}
+inline uint fpClass(DEV const Records *r, uint type) {
+    return record(type) ? r->tags[tagIndex(type)].fp : scalarFPClass(type);
 }
 inline uint alignTo(uint n, uint alignment) { return (n + alignment - 1) & ~(alignment - 1); }
 

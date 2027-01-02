@@ -205,6 +205,8 @@ def codegen_tests():
     optimization.forwarding_chains()
     optimization.scalar_leaves()
     optimization.reused_arguments()
+    optimization.scalar_chains()
+    optimization.scalar_banks()
     optimization.optimized_loops()
     optimization.scaled_products()
     optimization.loop_matrix()
