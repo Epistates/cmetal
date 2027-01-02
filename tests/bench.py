@@ -25,8 +25,10 @@ if options.compare and (options.cpu or options.stats):
     parser.error("--compare times both backends, omit --cpu and --stats")
 if options.runs is None:
     options.runs = 2 if options.stats else 11 if options.compare else 7
-if not 2 <= options.runs <= 10000 or not 1 <= options.files <= min(options.functions, 256) or options.functions > 10000:
-    parser.error("use 2–10000 runs, 1–10000 functions and up to 256 nonempty files")
+file_limit = 256 if options.headers else 2048
+if (not 2 <= options.runs <= 10000 or not 1 <= options.files <= min(options.functions, file_limit)
+        or options.functions > 10000):
+    parser.error(f"use 2–10000 runs, 1–10000 functions and up to {file_limit} nonempty files")
 if options.skew and (options.files < 2 or options.functions // 2 < options.files - 1):
     parser.error("--skew needs at least two files and enough functions for the remaining files")
 

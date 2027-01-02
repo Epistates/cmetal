@@ -41,7 +41,7 @@ enum : uint {
     // Parameter properties are stored as one bit per position in a uint.
     MaxBody = 131072, MaxArgs = 32, MaxLocals = 192, MaxFrames = 64,
     MaxOps = 96, MaxValues = 128, None = 0xffffffffu,
-    MaxBatchFiles = 256, WorkersPerChunk = 2, MaxParsers = 4096,
+    MaxBatchFiles = 2048, WorkersPerChunk = 2, MaxParsers = 4096,
     // Only active designated initializers need a byte map. An unrelated
     // large fixed buffer or a finished initializer consumes no map space.
     MaxArrayBytes = 512 << 10, MaxSparseBytes = 64 << 10,

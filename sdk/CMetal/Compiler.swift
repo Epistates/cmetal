@@ -181,7 +181,8 @@ public final class Compiler: @unchecked Sendable {
     /// Compile independent translation units in order. Names may repeat.
     /// Source errors remain on the corresponding results. Invalid requests
     /// and failures of the compiler or verification throw. Use --batch-size
-    /// to override the group limit of 64 on CPU or 256 on Metal and Verify.
+    /// to override the group limit of 64 on CPU or 2048 on Metal and Verify.
+    /// Each group can have at most 256 sources requiring preprocessing.
     public func compileBatch(_ sources: [Source], arguments: [String] = []) throws -> CompilationBatch {
         guard sources.allSatisfy({ !$0.filename.utf8.contains(0) }) else {
             throw CompilerError.invalidArgument("A source filename cannot contain a NUL byte.")

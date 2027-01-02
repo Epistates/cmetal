@@ -74,6 +74,7 @@ Run `make bench-compare` on a Mac with a Metal device. Xcode's `testCompareBacke
 ```sh
 python3 -B tests/bench.py --compare --files 64 --runs 11
 python3 -B tests/bench.py --compare --files 256 --functions 8192 --runs 11
+python3 -B tests/bench.py --compare --files 2048 --functions 2048 --runs 11
 ```
 
 For each workload, the [benchmark](../tests/bench.py) starts four compiler processes in CPU, Metal, Metal, CPU order. Each process compiles one batch repeatedly. The first pass warms the buffers and pipelines. Eleven passes leave 20 measured samples per backend. The script verifies every process's output against individually compiled CPU objects, then links and calls every generated function.

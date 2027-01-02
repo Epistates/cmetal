@@ -66,7 +66,7 @@ inline void usage(FILE *out) {
               "  --facts     write one JSON line per source with function sizes and optimizations to stdout\n"
               "  --no-share-headers  preprocess opening headers independently in each input\n"
               "  --no-guard-cache    rescan include guards on every visit\n"
-              "  --batch-size N  up to N files per batch (default 64, maximum 256, files over 1 MiB run alone)\n"
+              "  --batch-size N  up to N files per batch (default 64, maximum 2048, files over 1 MiB run alone)\n"
               "  --repeat N  repeat each batch with cached buffers and pipelines, write once\n", out);
 }
 
@@ -114,6 +114,11 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
         if (memory) memory[slot].object.assign(product.bytes);
         else writeOutput(objects[slot], product.bytes);
     };
+    // Bound roots separately so the header store retains room for includes.
+    // Plain inputs can use the rest of the code generation group.
+    constexpr uint maxRoots = 256;
+    bool expand[MaxBatchFiles];
+    size_t batchStart = 0;
     std::vector<std::string> disk;
     if (!memory) disk.reserve(opts.batchSize);
     auto group = [&](size_t first, size_t count) -> bool {
@@ -138,7 +143,7 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
             uint plainBytes = 0;
             for (size_t k = 0; k < count; ++k) {
                 auto bytes = source(k);
-                if (opts.skipCompile() || !opts.defines.empty() || needsPreprocessing(bytes)) {
+                if (expand[first + k - batchStart]) {
                     rootIndex[k] = uint(store.roots.size());
                     store.addRoot(inputs[first + k], bytes, memory != nullptr);
                 } else {
@@ -159,11 +164,11 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
                     code.reserve(count);
                     // Keep the original slot of each compiled input. A failed
                     // macro expansion can leave holes in a batch of buffers.
-                    size_t slots[MaxBatchFiles];
+                    uint slots[MaxBatchFiles];
                     if (pp) prepared = compiler.preprocess(store, 0, uint(store.roots.size()));
                     for (size_t k = 0; k < count; ++k) {
                         uint root = rootIndex[k];
-                        slots[code.size()] = k;
+                        slots[code.size()] = uint(k);
                         if (root == None) {
                             code.push_back({source(k)});
                             continue;
@@ -280,20 +285,25 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
         size_t half = count / 2;
         return self(self, first, half) && self(self, first + half, count - half);
     };
-    size_t first = 0, count = 0, bytes = 0;
+    size_t count = 0, bytes = 0;
+    uint roots = 0;
     auto flush = [&]() {
-        bool ok = run(run, first, count);
-        first += count;
+        bool ok = run(run, batchStart, count);
+        batchStart += count;
         disk.clear();
-        count = bytes = 0;
+        count = bytes = roots = 0;
         return ok;
     };
     for (size_t i = 0; i < inputs.size(); ++i) {
         std::string file;
         if (!memory) file = readSource(inputs[i]);
-        size_t size = memory ? memory[i].source.size() : file.size();
-        if (count && bytes + size > BatchBytes && !flush()) return false;
-        bytes += size;
+        std::string_view source = memory ? memory[i].source : std::string_view(file);
+        bool pp = opts.skipCompile() || !opts.defines.empty() || needsPreprocessing(source);
+        if (count && (bytes + source.size() > BatchBytes || (pp && roots == maxRoots)) && !flush())
+            return false;
+        expand[count] = pp;
+        roots += pp;
+        bytes += source.size();
         if (!memory) disk.push_back(std::move(file));
         if (++count == opts.batchSize && !flush()) return false;
     }

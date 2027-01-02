@@ -39,7 +39,7 @@ A file containing only declarations produces an object with no definitions. CMet
 
 | Resource | Limit |
 | --- | --- |
-| Source | 16 MiB per file, before and after preprocessing. Each batch holds up to 1,024 source files in 32 MiB and tracks up to 1,024 distinct successful disk probes |
+| Source | 16 MiB per file, before and after preprocessing. Up to 2,048 inputs per group, including up to 256 roots that need preprocessing. Each preprocessing store holds up to 1,024 files in 32 MiB and tracks up to 1,024 distinct successful disk probes |
 | Symbols and types | 16,384 symbols, 2,048 combined typedefs and enumerators, 128 enum types, 512 struct or union types, 4,096 total fields, 512 callback signatures and up to 512 distinct callback pairs per compatibility check |
 | Function | 131,072 body tokens, 192 live locals including parameters, 64 control frames, 96 pending operators, 128 temporary slots |
 | Fixed local storage | 512 KiB for arrays, aggregates and compound literals per function, with each allocation rounded up to eight bytes and additional padding for 16-byte alignment |

@@ -69,8 +69,9 @@ CMETAL_API cmetal_result *cmetal_compile(cmetal_session *session, const char *fi
  * source has the same limits and include lookup as cmetal_compile. Paths
  * may repeat. Siblings cannot serve as headers or supply definitions.
  * A zero-length batch is valid. A nonzero count requires an input array.
- * Groups default to 64 sources on CPU and 256 on Metal and Verify.
- * --batch-size overrides this limit. The 1 MiB grouping limit still applies.
+ * Groups default to 64 sources on CPU and 2048 on Metal and Verify.
+ * --batch-size overrides this limit. Groups also stop at 1 MiB of
+ * combined source or 256 inputs that need preprocessing.
  *
  * Success means one result per input in order. Check every child status.
  * Invalid options and internal failures fail the parent with no children.

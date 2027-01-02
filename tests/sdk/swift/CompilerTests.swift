@@ -157,24 +157,48 @@ final class CompilerTests: XCTestCase {
 
     func testBatchBoundaries() throws {
         let session = try compiler()
-        let inputs = (0..<257).map { i in
+        let inputs = (0..<2049).map { i in
             Compiler.Source(filename: "same.c", contents: "int f(void){return \(i);}")
         }
         let defaults = try session.compileBatch(inputs)
-        XCTAssertEqual(defaults.compilations, defaults.pipelineCount > 0 ? 2 : 5)
+        XCTAssertEqual(defaults.compilations, defaults.pipelineCount > 0 ? 2 : 33)
         XCTAssertEqual(defaults.submissions, defaults.pipelineCount > 0 ? 2 : 0)
         let single = try session.compileBatch([inputs[0]])
         XCTAssertEqual(single.compilations, 1)
         XCTAssertEqual(single.results.first?.object, defaults.results.first?.object)
         let batch = try session.compileBatch(inputs, arguments: ["--batch-size", "256"])
         XCTAssertEqual(batch.results.map(\.object), defaults.results.map(\.object))
-        XCTAssertEqual(batch.compilations, 2)
+        XCTAssertEqual(batch.compilations, 9)
         XCTAssertEqual(batch.results.count, inputs.count)
         XCTAssertTrue(batch.results.allSatisfy { $0.status == 0 })
         XCTAssertEqual(Set(batch.results.map(\.object)).count, inputs.count)
-        for i in [0, 255, 256] {
+        for i in [0, 255, 256, 2047, 2048] {
             let one = try session.compile(inputs[i].contents, filename: inputs[i].filename)
             XCTAssertEqual(batch.results[i].object, one.object)
+        }
+        XCTAssertThrowsError(try session.compileBatch(inputs, arguments: ["--batch-size", "2049"]))
+    }
+
+    func testPreprocessedGroupLimit() throws {
+        let session = try compiler()
+        let flags = ["--batch-size", "2048", "--facts"]
+        var inputs = (0..<257).map { i in
+            Compiler.Source(filename: "m.c", contents: "#define N \(i)\nint f(void){return N;}")
+        }
+        // A full set of roots can share one group with more plain files.
+        // The next macro starts a new group, even in the middle of a batch.
+        inputs.insert(.init(filename: "m.c", contents: "int f(void){return 301;}"), at: 0)
+        inputs.insert(.init(filename: "m.c", contents: "int f(void){return 302;}"), at: 257)
+        inputs.append(.init(filename: "m.c", contents: "int f(void){return 303;}"))
+        let batch = try session.compileBatch(inputs, arguments: flags)
+        XCTAssertEqual(batch.compilations, 2)
+        XCTAssertEqual(batch.splits, 0)
+        XCTAssertEqual(batch.results.count, inputs.count)
+        XCTAssertTrue(batch.results.allSatisfy { $0.status == 0 })
+        for i in [0, 1, 256, 257, 258, 259] {
+            let one = try session.compile(inputs[i].contents, filename: inputs[i].filename, arguments: flags)
+            XCTAssertEqual(batch.results[i].object, one.object)
+            XCTAssertEqual(batch.results[i].standardOutput, one.standardOutput)
         }
     }
 

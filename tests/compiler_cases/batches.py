@@ -632,7 +632,7 @@ def batch_errors():
         result = run(*CC, "-c", *inputs, fails=True)
         assert msg in result.stderr, result.stderr
         assert all(obj.read_text() == "existing" for obj in sentinels)
-    for count in ("0", "-1", "257", "2x"):
+    for count in ("0", "-1", "2049", "2x"):
         assert "invalid batch size" in run(*CC, "--batch-size", count, good, fails=True).stderr
     os.link(good, "alias.o")
     assert "overwrite input" in run(*CC, "-c", good, "-o", "alias.o", fails=True).stderr
