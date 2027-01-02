@@ -309,7 +309,7 @@ test-numeric: build/numerics
 build/lexscan: tests/lexscan.cpp src/core.h src/floating.h src/lexer.h Makefile | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
-build/normscan: tests/normscan.cpp src/core.h src/normalize.h Makefile | build
+build/normscan: tests/normscan.cpp src/compiler.metal $(HEADERS) Makefile | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
 test-scan: build/lexscan build/normscan

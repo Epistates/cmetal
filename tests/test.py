@@ -19,6 +19,7 @@ def frontend_tests():
     batches.output_resume()
     batches.shared_sources()
     batches.expanded_groups()
+    batches.indexed_lines()
     batches.smoke()
     batches.differential()
     batches.boundaries()

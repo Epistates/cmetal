@@ -86,7 +86,7 @@ enum : uint {
 };
 static_assert(NormStates <= 16, "normalization exit state uses four bits");
 enum : uint {
-    NormSize = 512, NormThreshold = 64 * 1024,
+    NormSize = 512, NormThreshold = 1024,
     EmitCurrent = 1, EmitSlash = 2, EmitSpace = 4, Deleted = 256
 };
 
@@ -94,6 +94,7 @@ struct NormalChunk {
     uint base, begin, end, last, version;
     uint state, dest, pending;
     uint transitions[NormStates];
+    uint file;
 };
 
 inline uint normalChunksFor(uint size) {

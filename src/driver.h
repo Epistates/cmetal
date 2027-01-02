@@ -618,30 +618,37 @@ struct PreprocessorArena {
         if (reset) loaded = 0;
         uint offset = store.files[loaded].base;
         std::memcpy(raw.data + offset, store.raw.data() + offset, n - offset);
-        // Only newly uploaded sources refer to this dispatch's scratch space.
-        // Already normalized files stay untouched when another header arrives.
-        chunkCount = 0;
-        for (uint i = loaded; i < store.files.size(); ++i) {
-            auto &file = files.data[i];
-            file = store.files[i];
+        uint first = loaded;
+        for (; loaded < store.files.size(); ++loaded) {
+            auto &file = files.data[loaded];
+            file = store.files[loaded];
             file.length = None;
             file.version = version;
-            file.firstChunk = chunkCount;
             file.chunkCount = device ? pp::normalChunksFor(file.size) : 0;
+        }
+        mapChunks(device, first);
+        return true;
+    }
+
+    void mapChunks(id<MTLDevice> device, uint first) {
+        chunkCount = 0;
+        for (uint i = first; i < loaded; ++i) {
+            auto &file = files.data[i];
+            file.firstChunk = chunkCount;
             chunkCount += file.chunkCount;
         }
         chunks.reserve(device, std::max(1u, chunkCount));
-        for (; loaded < store.files.size(); ++loaded) {
-            const auto &file = files.data[loaded];
+        for (uint i = first; i < loaded; ++i) {
+            const auto &file = files.data[i];
             for (uint j = 0; j < file.chunkCount; ++j) {
                 auto &b = chunks.data[file.firstChunk + j];
+                b.file = i;
                 b.base = file.base;
-                b.version = version;
+                b.version = file.version;
                 b.begin = file.base + j * pp::NormSize;
                 b.end = std::min(b.begin + pp::NormSize, file.base + file.size);
             }
         }
-        return true;
     }
 };
 
@@ -900,9 +907,10 @@ public:
     std::vector<Prepared> preprocess(SourceStore &store, uint first, uint count, bool useCaches = true) {
         PhaseTimer timer(timing);
         uint rounds = 0, resumed = 0, replays = 0, maxSlots = 1;
+        bool indexed = false;
         size_t visits = 0, skipped = 0, requests = 0, hits = 0, cached = 0, rescanned = 0, moves = 0;
         size_t copies = 0, sharedBytes = 0, steps = 0, sharedSteps = 0;
-        size_t guards = 0, guardedSteps = 0;
+        size_t guards = 0, guardedSteps = 0, lineCopies = 0;
         double gpu = 0;
         auto &p = ppArena;
         if (device) {
@@ -977,6 +985,22 @@ public:
                         dispatch(@"emitNormalization", p.chunkCount, emitNormalization, p.chunks,
                                  p.raw, p.normalized, p.locations);
                 }
+                // Until compilation begins, the instruction buffer is free.
+                // Rebuild line records once on a repeated compilation, then
+                // only for newly loaded headers. A growing raw store resets
+                // the complete map before the backing buffer can move.
+                if (device && (added || !rounds)) {
+                    if (!added) p.mapChunks(device, 0);
+                    indexed |= p.chunkCount != 0;
+                    arena.code.reserve(device, indexed ? p.raw.capacity : 1);
+                    if (p.chunkCount)
+                        dispatch(@"indexSourceLines", p.chunkCount * pp::NormSize, indexSourceLines, p.chunks,
+                                 p.files, p.normalized, arena.code);
+                }
+                // Reuse the lexer's chunk owner array for this round's
+                // copy queue. Jobs have separate output and queue slices.
+                if (device)
+                    arena.owners.reserve(device, indexed ? 1 + p.origins.capacity / pp::MinCopy : 1);
                 if (copying)
                     dispatch(@"copyPrefixes", active * pp::CopyWidth, copyPrefixes, p.states, p.jobs,
                              p.active, p.output, p.origins);
@@ -994,7 +1018,10 @@ public:
                     runTasks(active, lanes, [&](uint i, uint) { preprocessSources(buffers.data..., i); });
                 };
                 runRoots(p.files, p.normalized, p.locations, p.active, p.states, p.jobs,
-                         p.output, p.origins, p.headers, p.raw, p.streams);
+                         p.output, p.origins, p.headers, p.raw, p.streams, arena.code, arena.owners);
+                if (indexed)
+                    dispatch(@"copySourceLines", active * pp::LineWorkers, copySourceLines, p.jobs, p.active,
+                             arena.owners, arena.code, p.normalized, p.locations, p.output, p.origins);
                 gpu += finish();
                 ++rounds;
                 visits += active;
@@ -1003,6 +1030,7 @@ public:
                 for (uint k = 0; k < active; ++k) {
                     uint j = p.active.data[k];
                     auto &job = p.jobs.data[j];
+                    lineCopies += job.queued;
                     hits += job.work.headerHits;
                     steps += job.work.steps;
                     guards += job.work.guards;
@@ -1087,6 +1115,7 @@ public:
             std::fprintf(profile, " | %zu preprocessing steps, %zu shared steps", steps, sharedSteps);
             std::fprintf(profile, " | %zu guard skips, %zu guarded steps", guards, guardedSteps);
             std::fprintf(profile, " | %zu token moves", moves);
+            if (indexed) std::fprintf(profile, " | %zu parallel line copies", lineCopies);
             if (timing && device) std::fprintf(profile, " | %.3f ms GPU", gpu);
             std::fputc('\n', profile);
         }
@@ -1265,25 +1294,57 @@ public:
         });
     }
 
-    // Each worker takes a contiguous range of symbols in one file. Prefix
-    // counts assign ranges to their file without a per-symbol job list.
-    template<class F>
-    static void runSymbols(const File *files, uint count, uint kind, uint lanes, const F &run) {
+    // Assign small neighbors together. Stop at a large body even if
+    // the group has room for more symbols. Start these groups first
+    // without sorting every symbol or depending on declaration order.
+    struct SymbolRange { uint first, limit; };
+    std::vector<SymbolRange> ranges;
+    bool hasInitializers = false;
+
+    void planSymbols(uint count) {
         constexpr uint grain = 16;
-        uint ends[MaxBatchFiles], total = 0;
+        const uint budget = irBound(1024, 0);
+        ranges.clear();
+        hasInitializers = false;
+        uint heavy = 0;
         for (uint i = 0; i < count; ++i) {
-            const Unit &u = files[i].unit;
-            if (!u.diag.error && (kind != InitializerJobs || u.objects))
-                total += (u.symbols + grain - 1) / grain;
-            ends[i] = total;
+            const File &file = arena.files.data[i];
+            const Unit &u = file.unit;
+            if (u.diag.error) continue;
+            hasInitializers |= u.objects != 0;
+            const Symbol *fs = arena.symbols.data + file.base.symbol;
+            for (uint first = 0; first < u.symbols;) {
+                uint limit = std::min(first + grain, u.symbols);
+                uint cost = 0;
+                if (u.irCapacity >= budget) {
+                    for (uint j = first; j < limit; ++j) {
+                        const Symbol &f = fs[j];
+                        if (f.storage != Routine || !f.begin) continue;
+                        cost += irLimit(f);
+                        if (cost >= budget) {
+                            limit = j + 1;
+                            break;
+                        }
+                    }
+                }
+                ranges.push_back({ticket(i, first), ticket(i, limit)});
+                if (cost >= budget) std::swap(ranges[heavy++], ranges.back());
+                first = limit;
+            }
         }
-        if (!total) return;
-        runTasks(total, lanes, [&](uint range, uint slot) {
-            uint i = uint(std::upper_bound(ends, ends + count, range) - ends);
-            uint first = (range - (i ? ends[i - 1] : 0)) * grain;
+    }
+
+    template<class F>
+    void runSymbols(uint kind, uint lanes, const F &run) const {
+        if (kind == InitializerJobs && !hasInitializers) return;
+        runTasks(uint(ranges.size()), lanes, [&](uint range, uint slot) {
+            auto job = ranges[range];
+            uint i = ticketFile(job.first);
+            const Unit &u = arena.files.data[i].unit;
+            if (u.diag.error || (kind == InitializerJobs && !u.objects)) return;
             WorkGrid grids[JobKinds] = {};
-            grids[kind].base = ticket(i, first);
-            grids[kind].limit = ticket(i, std::min(first + grain, files[i].unit.symbols));
+            grids[kind].base = job.first;
+            grids[kind].limit = job.limit;
             run(grids, i, slot);
         });
     }
@@ -1363,7 +1424,7 @@ public:
             auto perJob = [&](NSString *name, uint kind, auto fn, auto &...buffers) {
                 if (lanes == 1) return dispatchJobs(name, kind, fn, buffers...);
                 if (split) {
-                    runSymbols(a.files.data, count, kind, lanes, [&](WorkGrid *grids, uint i, uint slot) {
+                    runSymbols(kind, lanes, [&](WorkGrid *grids, uint i, uint slot) {
                         fn(cpuData(buffers, slot)..., grids, i);
                     });
                     return;
@@ -1383,6 +1444,7 @@ public:
                      a.tokens, a.headers, a.table, a.records, a.code);
             perFile(@"indexFunctions", indexFunctions, a.files, sourceBuffer, a.chunks, a.tokens,
                     a.symbols, a.table, a.headers, a.records, a.scratch, a.initials, a.ir, a.code);
+            if (split) planSymbols(count);
             if (lanes == 1) schedule(total, count, jobs);
             perJob(@"parseBodies", FunctionJobs, parseBodies, a.files, jobs, sourceBuffer, a.tokens,
                    a.symbols, a.table, a.scratch, a.ir, a.bodies, a.initials, a.records, a.code, a.trace);

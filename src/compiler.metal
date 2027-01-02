@@ -34,6 +34,15 @@ ENTRY void emitNormalization(DEV pp::NormalChunk *chunks ARG(0), DEV uchar *raw 
     pp::emitNormal(chunks[i], raw, s, locations);
 }
 
+ENTRY void indexSourceLines(DEV pp::NormalChunk *chunks ARG(0), DEV pp::Source *files ARG(1),
+                            DEV uchar *s ARG(2), DEV uint *words ARG(3), uint i GRID) {
+    DEV const pp::NormalChunk &b = chunks[i / pp::NormSize];
+    uint at = b.begin + i % pp::NormSize;
+    DEV const pp::Source &file = files[b.file];
+    if (at >= b.base + file.length || (at != b.base && s[at - 1] != '\n')) return;
+    pp::indexLine(s, at, b.base + file.length, b.version, words);
+}
+
 ENTRY void copyPrefixes(DEV pp::State *states ARG(0), DEV pp::Job *jobs ARG(1),
                         DEV uint *active ARG(2), DEV uchar *out ARG(3), DEV uint *origins ARG(4), uint i GRID) {
     pp::copyPrefix(states, jobs, out, origins, active[i / pp::CopyWidth], i % pp::CopyWidth);
@@ -44,17 +53,27 @@ ENTRY void preprocessSources(DEV pp::Source *files ARG(0), DEV uchar *s ARG(1),
                              DEV pp::State *states ARG(4), DEV pp::Job *jobs ARG(5),
                              DEV uchar *out ARG(6), DEV uint *origins ARG(7),
                              DEV pp::HeaderCache *headers ARG(8), DEV uchar *raw ARG(9),
-                             DEV pp::Lexeme *streams ARG(10), uint index GRID) {
+                             DEV pp::Lexeme *streams ARG(10), DEV uint *words ARG(11),
+                             DEV uint *copies ARG(12), uint index GRID) {
     uint i = active[index];
     DEV pp::Lexeme *stream = streams + jobs[i].streamBase;
-    pp::Processor p = {files, s, locations, states + i, jobs + i, out, origins, headers, raw,
-                       stream, stream + jobs[i].streamCapacity, 0, 0, 0};
+    pp::Processor p = {files, s, locations, states + i, jobs + i, out, origins, headers, raw, words,
+                       copies, stream, stream + jobs[i].streamCapacity, 0, 0, 0};
     // A shared prefix already charged the recipient's step budget.
     // Report only work done by this invocation, including any retries.
     uint before = jobs[i].status == pp::Start ? 0 : states[i].steps;
     p.run();
     p.work.steps = states[i].steps - before - p.work.guardedSteps;
     jobs[i].work = p.work;
+    jobs[i].queued = p.queued;
+}
+
+ENTRY void copySourceLines(DEV pp::Job *jobs ARG(0), DEV uint *active ARG(1), DEV uint *copies ARG(2),
+                           DEV uint *words ARG(3), DEV uchar *s ARG(4), DEV uint *locations ARG(5),
+                           DEV uchar *out ARG(6), DEV uint *origins ARG(7), uint i GRID) {
+    DEV const pp::Job &job = jobs[active[i / pp::LineWorkers]];
+    for (uint j = i % pp::LineWorkers; j < job.queued; j += pp::LineWorkers)
+        pp::copyLine(copies[job.base / pp::MinCopy + j], words, s, locations, out, origins);
 }
 
 // A flat grid avoids padding all files to the size of the longest one.

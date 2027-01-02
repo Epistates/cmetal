@@ -5,7 +5,7 @@ import random
 from pathlib import Path
 from unittest.mock import patch
 
-from .harness import CC, CLANG, MODE, ROOT, run, source, worker_for_test
+from .harness import CC, CLANG, MODE, ROOT, run, source, tokens, worker_for_test
 
 
 def smoke():
@@ -375,7 +375,13 @@ int range0(int x) { return data.a + x; }
         f"static int value{i} = {i};\n"
         f"int range{i}(int x) {{ return range{i - 1}(x) + value{i}; }}\n"
         for i in range(1, 161)) +
-        "int total(void) { return other(range160(1)); }")
+        "int total(void) { return other(range160(1)); }\n")
+    # A cluster of longer functions splits inside a regular group of 16.
+    # Deliberately put their declarations and definitions in opposite orders.
+    declarations = "".join(f"unsigned step{i}(unsigned);\n" for i in range(8))
+    bodies = "".join(f"unsigned step{i}(unsigned x) {{\n" + f"x += {i + 1};\n" * 300 +
+                     "return x; }\n" for i in reversed(range(8)))
+    large.write_text(large.read_text() + declarations + bodies)
     other = source("other.c", "int other(int x) { return x * 2; }")
     small = source("small.c", "static int data = 5; int extra(void) { return data; }")
     for args in ([large], [small, other, large], [large, other, small]):
@@ -389,8 +395,8 @@ int range0(int x) { return data.a + x; }
             else:
                 assert f"{min(8, jobs)} CPU worker slots" in report, report
                 assert actual == expected, (args, jobs)
-    main = source("range-main.c", "int total(void); int extra(void);"
-                  "int main(void) { return total() != 25766 || extra() != 5; }")
+    main = source("range-main.c", declarations + "int total(void); int extra(void);"
+                  "int main(void) { return total() != 25766 || extra() != 5 || step7(step0(1)) != 2701; }")
     run(*CLANG, main, "ranges.o", "other.o", "small.o", "-o", "ranges")
     run("./ranges")
     saved = large.with_suffix(".o").read_bytes()
@@ -584,6 +590,57 @@ def batch_errors():
     print("ok   mixed errors, input order, batch output protection and CLI limits")
 
 
+def indexed_lines():
+    # Dense lines need one descriptor per byte plus the newline or EOF.
+    # Exercise both sides of the packed length limit and chunk boundaries.
+    sizes = [0, 1, 511, 512, 513, 1022, 1023, 1024, 1025]
+    rows = [";" * n for n in sizes]
+    for size in (1023, 1024, 1025):
+        unit = source("dense.c", "#define Q 1\r\n" + "\r\n".join([*rows, ";" * size]))
+        result = run(*CC, "--stats", "-E", unit)
+        assert result.stdout.split() == [*rows[1:], ";" * size]
+        if MODE == "--verify":
+            assert re.search(r"[1-9]\d* parallel line copies", result.stderr), result.stderr
+    # The same lexical spans have different live macro bindings in each
+    # root and after restoring a macro in the middle of a line.
+    header = r'''#define ADD(a,b) ((a)+(b))
+int ENTRY(void) {
+#pragma push_macro("VALUE")
+#undef VALUE
+#define VALUE 19
+    int a = VALUE + _Pragma("pop_macro(\"VALUE\")") VALUE;
+    int b = __COUNTER__ + 4;
+    int _local = 'x' /**/ - 'x' + 1\
+0;
+    int c = ADD(
+        __COUNTER__, 1'0);
+    int d = 0;
+'''
+    header += "\n".join([*rows, " " * 1023, "\t" * 1024]) + "\n"
+    header += "    d += " + " " * 1009 + "VALUE;\n"
+    header += "    return a + b + c + _local + d;\n}"
+    source("indexed.h", header.replace("\n", "\r\n"))
+    roots = []
+    for name, value in (("left", 7), ("right", 31)):
+        unit = source(name + ".c", f'#define ENTRY {name}\n#define VALUE {value}\n#include "indexed.h"\n')
+        roots.append(unit)
+        expected = run(*CLANG, "-std=c23", "-E", "-P", unit).stdout
+        result = run(*CC, "-std=c23", "-E", unit).stdout
+        assert tokens(result) == tokens(expected)
+    main = source("index-main.c", "int left(void), right(void);\n"
+                  "int main(void){return left()!=58 || right()!=106;}\n")
+    # Compilation can reuse the scratch occupied by the line index. A warm
+    # repeat has to produce the same answers after that reuse.
+    run(*CC, "-std=c23", "--repeat", "2", "-MMD", *roots, main, "-o", "indexed")
+    run("./indexed")
+    assert Path("indexed.d").read_text().split().count("indexed.h") == 1
+    bad = source("index-map.c", "#define K 1\r\n" + (" \r\n" * 360) +
+                 "int missing(void){return K + \\\r\n   unknown;}\r\n")
+    result = run(*CC, "-c", bad, fails=True)
+    assert "index-map.c:363:4:" in result.stderr, result.stderr
+    print("ok   dense normalized lines, shared header macro changes, scratch reuse and spliced origins")
+
+
 def output_resume():
     # All three roots first request a header. In the next dispatch
     # one fills the macro stream, one finishes, and the third stops in
@@ -754,6 +811,15 @@ int answer(void){return VALUE;}
 
 
 def compiler_worker():
+    # Counts are cumulative for this worker. Check each feature's cost
+    # separately and make sure the sequence exercises the full archive.
+    expected_pipelines = 0
+
+    def check_pipelines(result, added):
+        nonlocal expected_pipelines
+        expected_pipelines += added
+        assert result["pipelines"] == (expected_pipelines if MODE == "--verify" else 0), result
+
     directory = Path("worker 雪")
     directory.mkdir()
     (directory / "first").mkdir()
@@ -783,7 +849,7 @@ int main(void){printf("%d\n",add(1));return 0;}
         first = job(["-c", *args, "-o", obj.name])
         original = obj.read_bytes()
         assert first["allocations"] > 0
-        assert first["pipelines"] == (15 if MODE == "--verify" else 0)
+        check_pipelines(first, 15)
         again = job(["-c", "--repeat", "2", *args, "-o", obj.name])
         assert not again["allocations"] and again["pipelines"] == first["pipelines"]
         assert original == obj.read_bytes()
@@ -804,9 +870,9 @@ int main(void){printf("%d\n",add(1));return 0;}
         source(directory / "lex-padded.c", " " * 262144 + "int lex=3;")
         large_args = ["-c", "pp-padded.c", "lex-padded.c"]
         wide = job(["--stats", *large_args])
-        # This batch initializes the wide lexer and symbol scheduling
-        # pipelines. Check both the work reduction and pipeline reuse.
-        assert wide["pipelines"] == (20 if MODE == "--verify" else 0), wide
+        # Two normalization passes, line indexing and copying, two
+        # block scans and symbol scheduling are new to this worker.
+        check_pipelines(wide, 7)
         if MODE == "--verify":
             counts = re.search(r"(\d+) scheduled threads, (\d+) direct threads", wide["stderr"])
             assert counts and 0 < int(counts[1]) < int(counts[2]), wide
@@ -815,26 +881,26 @@ int main(void){printf("%d\n",add(1));return 0;}
         source(directory / "prefix2.c", '#include "first/choice.h"\nint b=VALUE;\n')
         shared_args = ["--stats", "-c", "prefix1.c", "prefix2.c"]
         shared = job(shared_args)
-        assert shared["pipelines"] == (21 if MODE == "--verify" else 0), shared
+        check_pipelines(shared, 1)
         assert "1 header copy" in shared["stderr"]
         assert "0 header copies" in job(["--no-share-headers", *shared_args])["stderr"]
         assert "1 header copy" in job(shared_args)["stderr"]
 
         debug_args = ["-g", "-c", *args, "-o", obj.name]
         symbols = job(debug_args)
-        assert symbols["pipelines"] == (22 if MODE == "--verify" else 0), symbols
+        check_pipelines(symbols, 1)
         assert b"__debug_line" in obj.read_bytes()
         assert not job(debug_args)["allocations"]
         archive_args = ["--stats", "--emit-archive", "source.a", *args]
         packed = job(archive_args)
-        assert packed["pipelines"] == (26 if MODE == "--verify" else 0), packed
+        check_pipelines(packed, 4)
         assert "sorted index" in packed["stderr"]
         snapshot = (directory / "source.a").read_bytes()
         assert not job(archive_args)["allocations"]
         assert (directory / "source.a").read_bytes() == snapshot
         partial_args = ["--stats", "-r", "-o", "combined.o", *args, "prefix2.c"]
         linked = job(partial_args)
-        assert linked["pipelines"] == (31 if MODE == "--verify" else 0), linked
+        check_pipelines(linked, 5)
         assert "partial link |" in linked["stderr"]
         snapshot = (directory / "combined.o").read_bytes()
         assert not job(partial_args)["allocations"]
@@ -844,11 +910,13 @@ int main(void){printf("%d\n",add(1));return 0;}
         values = ["--stats", "-O2", "-c", *args, "-o", obj.name]
         optimized = job(values)
         assert "constant folds" in optimized["stderr"]
-        assert optimized["pipelines"] == (32 if MODE == "--verify" else 0), optimized
+        check_pipelines(optimized, 1)
         assert not job(values)["allocations"]
         program_args = ["--stats", "-O2", "-fuse-ld=metal", *args, "-o", "native program"]
         program = job(program_args)
-        assert program["pipelines"] == (39 if MODE == "--verify" else 0), program
+        check_pipelines(program, 7)
+        archive = json.loads((ROOT / "tests/pipelines.mtlp-json").read_bytes())
+        assert expected_pipelines == len(archive["pipelines"]["compute_pipelines"])
         assert "executable |" in program["stderr"]
         binary = directory / "native program"
         snapshot = binary.read_bytes()
