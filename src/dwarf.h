@@ -24,7 +24,7 @@ struct Stream {
         while (n >= 128) { byte(n | 128); n >>= 7; }
         byte(n);
     }
-    void sleb(int n) {
+    void sleb(long n) {
         while (n < -64 || n > 63) { byte(uint(n) | 128); n >>= 7; }
         byte(uint(n) & 127);
     }
@@ -58,7 +58,7 @@ inline void emitRow(REF Stream &out, REF LineRow &last, LineRow row, bool prolog
     if (row.file != last.file) { out.byte(4); out.uleb(row.file); }
     if (row.column != last.column) { out.byte(5); out.uleb(row.column); }
     if (prologue) out.byte(10); // DW_LNS_set_prologue_end
-    int delta = int(row.line) - int(last.line);
+    long delta = long(row.line) - long(last.line);
     uint pc = row.pc - last.pc;
     // A special opcode can advance both counters and append a row.
     uint op = 13 + pc * 14 + uint(delta + 5);
@@ -104,6 +104,7 @@ inline uint lineProgram(DEV uchar *data, uint address, DEV const LineRow *rows, 
 
 inline LineRow locate(SourceIndex source, DEV const SourceDocument *docs, DEV const uint *positions,
                       uint pc, uint pos) {
+    uint output = pos;
     if (source.origins != None) pos = positions[source.origins + pos];
     uint low = source.documents, high = low + source.count;
     while (low + 1 < high) {
@@ -118,7 +119,21 @@ inline LineRow locate(SourceIndex source, DEV const SourceDocument *docs, DEV co
         if (positions[mid] <= pos) low = mid;
         else high = mid;
     }
-    return LineRow{pc, doc.number, low - doc.lines + 1, pos - positions[low] + 1};
+    LineRow row{pc, doc.number, low - doc.lines + 1, pos - positions[low] + 1};
+    if (source.controlCount) {
+        low = 0; high = source.controlCount;
+        while (low < high) {
+            uint mid = (low + high) / 2;
+            if (positions[source.controls + mid * 3] <= output) low = mid + 1;
+            else high = mid;
+        }
+        if (low) {
+            uint at = source.controls + (low - 1) * 3;
+            row.line += positions[at + 1];
+            if (positions[at + 2]) row.file = positions[at + 2];
+        }
+    }
+    return row;
 }
 
 inline void mapFunction(SourceIndex source, DEV const SourceDocument *docs, DEV const uint *positions,
@@ -174,7 +189,7 @@ inline uint infoHeader(SourceIndex s) {
     return 11 + 1 + sizeof("cmetal") + 2 + s.mainBytes + s.dirBytes + 4 + 8 + 4;
 }
 inline uint lineHeader(SourceIndex s) {
-    return 10 + sizeof(lineParameters) + s.nameBytes + 3 * s.count + 1;
+    return 10 + sizeof(lineParameters) + s.nameBytes + 3 * (s.count + s.virtualFiles) + 1;
 }
 inline void reserveFunction(REF DebugLayout &d, DEV Body &b, uint nameSize) {
     b.infoIndex = d.functions + d.sites;

@@ -45,7 +45,7 @@ inline uint debugBudget(SourceIndex s, uint size) {
     // An inlined leaf may also have an out-of-line instance. The name
     // appears only once. Variable records are bounded separately below.
     return aligned(512 + 32 * (MaxCustomSections + 1) + s.mainBytes + s.dirBytes + s.nameBytes
-                   + 3 * s.count + size + 96 * functionLimit(size));
+                   + 3 * (s.count + s.virtualFiles) + size + 96 * functionLimit(size));
 }
 inline uint objectCapacity(Unit u) {
     // Text can use two relocations per token. A GNU initializer can

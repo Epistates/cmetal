@@ -58,16 +58,26 @@ struct Call {
 // when no bytes of the inactive body need to be scanned.
 enum : uint { GuardSlots = 128 };
 struct Guard { Span name; uint steps, depth; };
+// Keep presumed coordinates separate from physical origins. Repeated
+// includes of one file can have different directives on each visit.
+enum : uint { MaxLineControls = 1024, MaxLineNames = 16384 };
+struct LineControl {
+    uint output, anchor, line; // line == 0 restores physical coordinates
+    Span name; // decoded name in State, or {0,0} for the physical path
+};
 struct Input {
-    uint file, at, floor, lineAt, number, foundAt;
+    uint file, at, floor, lineAt, number, foundAt, control;
     Guard guard;
 };
 struct Branch { uint outer, active, taken, sawElse, site; };
-enum LineKind : uint { Ordinary, Consumed, Condition, Include, IncludeNext, Embed };
+enum LineKind : uint { Ordinary, Consumed, Condition, Include, IncludeNext, Embed, SetLine };
 struct Line { uint kind, begin, site; };
 struct State {
     uint inputCount, conditionCount, macroCount, onceCount, steps;
     Input inputs[MaxIncludes];
+    uint controlCount, nameBytes;
+    LineControl controls[MaxLineControls];
+    uchar lineNames[MaxLineNames];
     Guard guards[GuardSlots];
     Branch conditions[MaxConditions];
     uint once[MaxOnce];
@@ -186,7 +196,11 @@ inline void copyPrefix(DEV State *states, DEV Job *jobs, DEV uchar *out, DEV uin
         to.cachedCount = from.cachedCount;
         to.onceCount = from.onceCount;
         to.includedCount = from.includedCount;
+        to.controlCount = from.controlCount;
+        to.nameBytes = from.nameBytes;
     }
+    for (uint j = lane; j < from.controlCount; j += CopyWidth) to.controls[j] = from.controls[j];
+    for (uint j = lane; j < from.nameBytes; j += CopyWidth) to.lineNames[j] = from.lineNames[j];
     if (from.macroCount) {
         for (uint j = lane; j < MacroBuckets; j += CopyWidth) to.macroHeads[j] = from.macroHeads[j];
         for (uint j = lane; j < from.macroCount; j += CopyWidth) to.macros[j] = from.macros[j];
@@ -960,14 +974,69 @@ struct Processor {
         }
         return input.number;
     }
+    bool recordLine(LineControl control, uint site) {
+        if (state->controlCount == MaxLineControls) return fail(PPLimit, site);
+        control.output = job->written;
+        state->controls[state->controlCount++] = control;
+        return true;
+    }
+    LineControl currentLine(uint id) const {
+        return id ? state->controls[id - 1] : LineControl{};
+    }
+    MC_NOINLINE bool setLine(DEV Input &input, uint end, uint site) {
+        if (!count || count > 2) return fail(PPLine, site);
+        Span token = stream[0].text;
+        DEV const uchar *p = bytes(token);
+        uint n = 0;
+        for (uint i = 0; i < token.end - token.begin; ++i) {
+            if (!digit(p[i]) || n > (2147483647u - (p[i] - '0')) / 10) return fail(PPLine, site);
+            n = n * 10 + (p[i] - '0');
+        }
+        if (!n) return fail(PPLine, site);
+        Span name = currentLine(input.control).name;
+        if (count == 2) {
+            token = stream[1].text;
+            p = bytes(token);
+            uint size = token.end - token.begin;
+            if (size < 2 || p[0] != '"' || p[size - 1] != '"') return fail(PPLine, site);
+            // Generated tokens disappear on the next line. Own the decoded
+            // bytes for later __FILE__ expansions, diagnostics and DWARF.
+            uint at = state->nameBytes;
+            for (uint i = 1; i < size - 1;) {
+                uint value;
+                if (!readLiteral(p, i, size - 1, CharType, value) || !value) return fail(PPLine, site);
+                while (value) {
+                    if (at == MaxLineNames) return fail(PPLimit, site);
+                    state->lineNames[at++] = uchar(value);
+                    value >>= 8;
+                }
+            }
+            name = Span{state->nameBytes, at};
+            state->nameBytes = at;
+        }
+        // Anchor just past the directive's physical newline. The next
+        // token can be several spliced lines or a comment further on.
+        uint anchor = location[end];
+        if (newline(raw[anchor])) {
+            if (raw[anchor] == '\r' && raw[anchor + 1] == '\n') ++anchor;
+            ++anchor;
+        }
+        if (!recordLine(LineControl{0, anchor, n, name}, site)) return false;
+        input.control = state->controlCount;
+        input.lineAt = anchor;
+        input.number = n;
+        return true;
+    }
     bool expandPredefined(DEV Lexeme &t, uint which) {
         DEV Input &input = state->inputs[state->inputCount - 1];
         uint start = Generated + generated;
         if (which == FileName) {
             Source file = files[input.file];
             if (!put('"', t.site)) return false;
-            for (uint j = file.base + file.size + 1; raw[j]; ++j) {
-                uchar c = raw[j];
+            Span name = currentLine(input.control).name;
+            for (uint j = name.begin ? name.begin : file.base + file.size + 1;
+                 name.begin ? j < name.end : raw[j] != 0; ++j) {
+                uchar c = name.begin ? state->lineNames[j] : raw[j];
                 if ((c == '\\' || c == '"' || newline(c)) && !put('\\', t.site)) return false;
                 if (!put(c == '\n' ? 'n' : c == '\r' ? 'r' : c, t.site)) return false;
             }
@@ -1574,7 +1643,7 @@ struct Processor {
 
     Input newInput(uint id, uint floor, uint foundAt = 0) const {
         uint base = files[id].base;
-        return Input{id, base, floor, base, 1, foundAt, {}};
+        return Input{id, base, floor, base, 1, foundAt, 0, {}};
     }
     void visit(uint id) {
         uint bit = 1u << (id & 31);
@@ -1605,6 +1674,7 @@ struct Processor {
                 return true;
             }
         }
+        if (state->inputs[state->inputCount - 1].control && !recordLine(LineControl{}, site)) return false;
         state->inputs[state->inputCount++] = newInput(id, state->conditionCount, foundAt);
         return true;
     }
@@ -1948,6 +2018,10 @@ struct Processor {
             line = Line{next ? IncludeNext : Include, i, i};
             return true;
         }
+        if (is(key, "line")) {
+            line = Line{SetLine, i, hash};
+            return true;
+        }
         if (is(key, "error")) return fail(PPError, hash);
         if (is(key, "pragma")) {
             Span what = scan(i, end);
@@ -1981,6 +2055,9 @@ struct Processor {
             state->visited[job->root >> 5] = 1u << (job->root & 31);
             state->cachedCount = state->freeMacro = 0;
             for (uint j = 0; j < MacroBuckets; ++j) state->macroHeads[j] = 0;
+            state->controlCount = 0;
+            state->nameBytes = 1; // offset zero denotes the physical name
+            state->lineNames[0] = 0;
             state->inputCount = 1;
             state->inputs[0] = newInput(job->root, 0);
             if (job->preamble != None)
@@ -2016,6 +2093,10 @@ struct Processor {
                 if (job->guardCache && input.guard.depth && input.guard.name.end != None)
                     state->guards[input.file % GuardSlots] = input.guard;
                 --state->inputCount;
+                if (state->inputCount) {
+                    uint parent = state->inputs[state->inputCount - 1].control;
+                    if ((input.control || parent) && !recordLine(currentLine(parent), stop)) return;
+                }
                 if (job->prefixDepth && state->inputCount == job->prefixDepth) {
                     job->status = PrefixReady;
                     return;
@@ -2066,6 +2147,8 @@ struct Processor {
                 if (state->conditionCount == input.floor + 1)
                     input.guard.steps += state->steps - before;
                 if (!conditionValue(line.site, input)) return;
+            } else if (line.kind == SetLine) {
+                if (!setLine(input, end, line.site)) return;
             } else if (line.kind == Embed) {
                 uint at = 0;
                 if (!embedParameters(line.site, input, at, end, false) || !emitEmbed()) return;

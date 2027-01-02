@@ -211,7 +211,7 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
                             // A file request must still check its successful
                             // prefix first to retain input-order diagnostics.
                             if (!memory) break;
-                            diagnostic(k, [&](FILE *out) { store.report(out, actual.diag); });
+                            diagnostic(k, [&](FILE *out) { store.report(out, actual); });
                             continue;
                         }
                         if (j + 1 == opts.repeat) deps.record(first + k, store, root, actual);
@@ -255,10 +255,7 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
                                     if (!diagnostic(index, [&](FILE *out) {
                                         uint root = rootIndex[index];
                                         if (root == None) diagnose(out, inputs[slot].string(), source(index), d);
-                                        else {
-                                            d.pos = prepared[root].origin(d.pos);
-                                            store.report(out, d);
-                                        }
+                                        else store.report(out, prepared[root], d);
                                     })) return false;
                                     continue;
                                 }
@@ -278,7 +275,7 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
                         }
                     }
                     if (!memory && code.size() < count) {
-                        store.report(err, prepared[rootIndex[code.size()]].diag);
+                        store.report(err, prepared[rootIndex[code.size()]]);
                         return false;
                     }
                     if (opts.preprocessOnly && j + 1 == opts.repeat) text = code[0].text;

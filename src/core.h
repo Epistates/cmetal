@@ -55,7 +55,7 @@ enum Error : uint {
     LargeFunction, ExpectedSemi, ExpectedParen, ExpectedExpr, UnknownName,
     BadCall, Arity, BadStatement, BadLoopExit, TooManyLocals, DeepNesting,
     Capacity, EmptyUnit, Reserved, BadLiteral, BadLinkLabel,
-    PPDirective, PPName, PPParameters, PPVariadic, PPOptional, PPHash, PPPaste, PPBadPaste, PPRedefined, PPPredefined,
+    PPDirective, PPLine, PPName, PPParameters, PPVariadic, PPOptional, PPHash, PPPaste, PPBadPaste, PPRedefined, PPPredefined,
     PPArity, PPUnclosedCall,
     PPExpression, PPBranch, PPUnclosedIf, PPInclude, PPIncludeDepth, PPNotFound, PPEmbed, PPResource,
     PPError, PPLimit, PPTooLarge, BadString, MixedEncoding, BadType, BadPointer, BadLvalue,
@@ -108,6 +108,7 @@ struct SourceDocument {
 };
 struct SourceIndex {
     uint documents, count, origins;
+    uint controls, controlCount, virtualFiles;
     uint names, nameBytes, mainBytes, dirBytes;
 };
 struct DebugLayout {

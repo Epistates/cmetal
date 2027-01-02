@@ -210,6 +210,16 @@ The following headers are built in.
 
 These declarations cover a subset of the Apple arm64 C and POSIX interfaces. Calls link to libSystem. The driver leaves SDK include directories out of the search path. Supply additional headers written for the supported subset using `-I`.
 
+Use [`#line`](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf#page=191) in generated C to set the next line number and optionally the displayed source name. Both operands can come from macros.
+
+```c
+#line 300 "schema.idl"
+const char *source_name = __FILE__;  // "schema.idl"
+int source_line = __LINE__;          // 301
+```
+
+Use a decimal line number from 1 through 2147483647. A number alone retains the current name. The mapping affects diagnostics, `__FILE__`, `__LINE__` and debug line tables. Headers start with their own coordinates and restore the caller's on return. Quoted includes, dependency files and the paths in compilation reports still use physical filenames. CMetal reserves 1,024 changes of coordinates per translation unit, including transitions into and out of mapped headers, and 16,383 bytes for the decoded names. Names cannot contain a zero byte. For an empty name the debug table keeps the physical path.
+
 `__INCLUDE_LEVEL__` is zero in the main source and increases in headers. `__COUNTER__` starts at zero in each translation unit and increments on expansion. Predefined type macros include `__SIZE_TYPE__`, `__PTRDIFF_TYPE__`, `__INTPTR_TYPE__`, `__UINTPTR_TYPE__` and the fixed-width integer types such as `__INT64_TYPE__`. Binary integer literals and `$` in identifiers work in both language modes.
 
 Other predefined macros include `__FILE__`, `__LINE__`, `__STDC__`, `__STDC_VERSION__` (199901L), `__STDC_HOSTED__` (0), `__CMETAL__`, `__APPLE__`, `__MACH__`, `__DYNAMIC__`, `__PIC__` (2), `__pic__` (2), `__LP64__`, `__arm64__`, `__aarch64__`, `__AARCH64EL__`, `__BYTE_ORDER__`, `__ORDER_LITTLE_ENDIAN__`, `__ORDER_BIG_ENDIAN__`, `__ORDER_PDP_ENDIAN__`, `__LITTLE_ENDIAN__` and `__SIZEOF_POINTER__`. Target limits include `__INT_MAX__`, `__LONG_MAX__`, `__LONG_LONG_MAX__`, the fixed width integer maxima, `__SIZE_MAX__`, `__PTRDIFF_MAX__` and the `__FLT16_MANT_DIG__`, `__FLT_MANT_DIG__`, `__DBL_MANT_DIG__` and `__LDBL_MANT_DIG__` precisions. Wide types also have `__WCHAR_TYPE__`, `__WINT_TYPE__`, `__WCHAR_MAX__`, `__WINT_MAX__`, `__SIZEOF_WCHAR_T__` and `__SIZEOF_WINT_T__`. In a function, `__func__` names a static character array.
@@ -247,6 +257,6 @@ int JOIN(port, INDEX) = 3;          // portINDEX
 int EXPAND_JOIN(port, INDEX) = 7;   // port4
 ```
 
-A macro call can span ordinary source lines, including the gap between its name and opening parenthesis. Keep it within one file and avoid directives inside its argument list. The preprocessor omits `#line` and `__VA_OPT__`.
+A macro call can span ordinary source lines, including the gap between its name and opening parenthesis. Keep it within one file and avoid directives inside its argument list. In C23 and GNU modes, `__VA_OPT__` tests the expanded variadic arguments.
 
 There is room for 8,192 live macros, 64 parameters per macro including the ellipsis, 32 nested calls, 64 nested conditionals and 32 input frames. Each logical line or collected multiline call has space for 131,072 tokens throughout expansion, 65,535 recursion-tracking entries and 64 KiB of generated spellings including terminators. Replacement tokens and saved raw arguments share up to 32,768 more slots. The compiler starts with 4,096 tokens and 1,024 shared slots per file and grows these buffers on demand. A batch can store 1,024 source files in 32 MiB including paths, command-line definitions and terminators.

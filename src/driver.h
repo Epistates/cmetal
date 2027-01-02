@@ -1110,6 +1110,7 @@ public:
                 const auto &job = p.jobs.data[j];
                 auto &result = results[group + j];
                 result.diag = job.diag;
+                result.saveControls(p.states.data[j]);
                 if (job.status == pp::Failed) continue;
                 size_t end = size_t(job.base) + job.written;
                 if (job.status != pp::Done || job.written > job.capacity ||

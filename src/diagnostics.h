@@ -20,6 +20,7 @@ inline const char *message(uint error) {
         case UnclosedComment: return "unterminated block comment";
         case NoPreprocessor: return "unexpected # outside a preprocessor directive";
         case PPDirective: return "invalid or unsupported preprocessor directive";
+        case PPLine: return "expected #line with a decimal number from 1 through 2147483647 and an optional filename";
         case PPName: return "expected a macro identifier";
         case PPParameters: return "invalid or unsupported macro parameter list";
         case PPVariadic: return "__VA_ARGS__ requires a variadic macro replacement list";
@@ -167,9 +168,9 @@ inline const char *message(uint error) {
     }
 }
 
-inline void diagnose(FILE *err, const std::string &path, std::string_view src, Diagnostic d) {
-    size_t line = 1, start = 0;
-    for (size_t j = 0; j < d.pos && j < src.size(); ++j) {
+inline void diagnose(FILE *err, const std::string &path, std::string_view src, Diagnostic d,
+                     size_t line = 1, size_t start = 0) {
+    for (size_t j = start; j < d.pos && j < src.size(); ++j) {
         if (src[j] == '\n' || (src[j] == '\r' && (j + 1 == src.size() || src[j + 1] != '\n'))) {
             start = j + 1;
             ++line;

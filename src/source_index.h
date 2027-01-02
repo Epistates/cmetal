@@ -69,6 +69,31 @@ struct DebugInputs {
         uint main = store.roots.at(root);
         add(main);
         for (uint id : prepared.included) if (id < pp::MaxFiles && id != main) add(id);
+        if (!prepared.controls.empty()) {
+            // Map expanded intervals to a line adjustment and optional file
+            // number. Preserve the physical origin for the byte column.
+            std::map<std::string, uint> aliases;
+            unit.controls = uint(positions.size());
+            for (const auto &c : prepared.controls) {
+                uint adjustment = 0, number = 0;
+                if (c.line) {
+                    auto it = std::upper_bound(store.files.begin(), store.files.end(), c.anchor,
+                        [](uint pos, const pp::Source &file) { return pos < file.base; });
+                    if (it == store.files.begin()) throw std::runtime_error("invalid line control origin");
+                    auto doc = cached.at(size_t(it - store.files.begin() - 1));
+                    auto first = positions.begin() + doc.lines;
+                    auto past = std::upper_bound(first, first + doc.count, c.anchor);
+                    adjustment = c.line - uint(past - first);
+                    if (c.name.begin < c.name.end) {
+                        auto [dest, inserted] = aliases.emplace(prepared.filename(c), unit.count + unit.virtualFiles + 1);
+                        if (inserted) { ++unit.virtualFiles; append(dest->first); }
+                        number = dest->second;
+                    }
+                }
+                positions.insert(positions.end(), {c.output, adjustment, number});
+                ++unit.controlCount;
+            }
+        }
         std::sort(documents.begin() + unit.documents, documents.end(),
                   [](SourceDocument a, SourceDocument b) { return a.base < b.base; });
         finish(unit);

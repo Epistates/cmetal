@@ -53,6 +53,8 @@ struct CompilerInput {
 struct Prepared {
     Diagnostic diag = {};
     std::vector<uint> included;
+    std::vector<pp::LineControl> controls;
+    std::string lineNames;
     std::string saved;
     std::vector<uint> savedOrigins;
     CompilerInput shared;
@@ -64,8 +66,24 @@ struct Prepared {
         if (diag.error || pos > input().size()) throw std::runtime_error("invalid diagnostic offset");
         return origins()[pos];
     }
+    void saveControls(const pp::State &state) {
+        if (!state.controlCount) return;
+        if (state.controlCount > pp::MaxLineControls || state.nameBytes > pp::MaxLineNames)
+            throw std::runtime_error("invalid line control table");
+        controls.assign(state.controls, state.controls + state.controlCount);
+        lineNames.assign(reinterpret_cast<const char *>(state.lineNames), state.nameBytes);
+    }
+    std::string filename(pp::LineControl c) const {
+        return lineNames.substr(c.name.begin, c.name.end - c.name.begin);
+    }
     bool same(const Prepared &other) const {
-        if (diag.error != other.diag.error || diag.pos != other.diag.pos) return false;
+        if (diag.error != other.diag.error || diag.pos != other.diag.pos ||
+            controls.size() != other.controls.size() || lineNames != other.lineNames) return false;
+        for (size_t i = 0; i < controls.size(); ++i) {
+            auto a = controls[i], b = other.controls[i];
+            if (a.output != b.output || a.anchor != b.anchor || a.line != b.line ||
+                a.name.begin != b.name.begin || a.name.end != b.name.end) return false;
+        }
         return diag.error || (included == other.included && input().text == other.input().text &&
                               std::equal(origins(), origins() + input().size() + 1, other.origins()));
     }
@@ -385,14 +403,36 @@ public:
         return probe && resolved(0, 0);
     }
 
-    void report(FILE *err, Diagnostic d) const {
+    // Compiler errors use the expanded position. A preprocessor error
+    // already has a physical offset and the last active line directive.
+    void report(FILE *err, const Prepared &unit, Diagnostic d = {}) const {
+        uint output = None;
+        if (d.error) {
+            output = d.pos;
+            if (output && output == unit.input().size()) --output;
+            d.pos = unit.origin(d.pos);
+        } else d = unit.diag;
         auto it = std::upper_bound(files.begin(), files.end(), d.pos,
             [](uint position, const pp::Source &src) { return position < src.base; });
         if (it == files.begin() || d.pos >= raw.size()) throw std::runtime_error("invalid source map");
         --it;
+        std::string path = paths[it - files.begin()].string();
+        size_t start = 0, line = 1;
+        for (auto p = unit.controls.rbegin(); p != unit.controls.rend(); ++p) {
+            if (p->output > output) continue;
+            if (p->line && p->anchor >= it->base && p->anchor <= d.pos) {
+                start = p->anchor - it->base;
+                line = p->line;
+                if (p->name.begin) {
+                    path = unit.filename(*p);
+                    for (char &c : path) if (uchar(c) < 32 || c == 127) c = '?';
+                }
+            }
+            break;
+        }
         d.pos -= it->base;
         std::string_view original(reinterpret_cast<const char *>(raw.data() + it->base), it->size);
-        diagnose(err, paths[it - files.begin()].string(), original, d);
+        diagnose(err, path, original, d, line, start);
     }
 };
 } // namespace mc

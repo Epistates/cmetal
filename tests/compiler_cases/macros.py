@@ -370,6 +370,113 @@ void report(void) {
     print("ok   multiline invocations, prescan, stringification, physical positions and target macros")
 
 
+def line_directives():
+    source("again.h", r'''
+#line BASE AS_TEXT(FILE)
+const char *NAME = __FILE__;
+int LINE = __LINE__;
+''')
+    unit = source("generated.c", r'''
+#define TEXT(x) #x
+#define AS_TEXT(x) TEXT(x)
+#define BASE 600
+#define FILE first.idl
+#define NAME first
+#define LINE a
+#define NUMBER 300
+#line NUMBER "dir/na\u00efve\\schema\".c"
+const char *p = __FILE__;
+int p1 = __LINE__;
+#include "again.h"
+int p2 = __LINE__;
+#undef BASE
+#undef FILE
+#undef NAME
+#undef LINE
+#define BASE 900
+#define FILE second.idl
+#define NAME second
+#define LINE b
+#include "again.h"
+#line __LINE__
+int p3 = __LINE__;
+const char *q = __FILE__;
+#line 00042
+int p4 = __LINE__;
+#if 0
+#line BOOM
+#endif
+#line 12 "end.c"
+\
+int p5 = __LINE__;
+int same(const char *x,const char *y) {
+    while (*x && *x == *y) { ++x; ++y; }
+    return *x == *y;
+}
+int main(void) {
+    if (a != 601 || b != 901 || p1 != 301 || p2 != 303 || p4 != 42 || p5 != 13) return 1;
+    if (!same(p,q) || !same(first,"first.idl") || !same(second,"second.idl")) return 2;
+    return 0;
+}
+''')
+    expected = run(*CLANG, "-E", "-P", unit).stdout
+    actual = run(*CC, "-E", unit).stdout
+    assert tokens(actual) == tokens(expected), (actual, expected)
+    run(*CC, "-MD", "-MF", "generated.d", unit, "-o", "generated")
+    run("./generated")
+    dependencies = Path("generated.d").read_text()
+    assert "again.h" in dependencies and ".idl" not in dependencies and "schema" not in dependencies
+    source("bad-line.h", '#line 41 "header.in"\nint value = 1;\n')
+    for code, target in (
+        ('int f(){return lost;}', "src/recipe.in:72:16:"),
+        ('#error failure', "src/recipe.in:72:1:"),
+        ('#include "does-not-exist.h"', "src/recipe.in:72:10:"),
+        ('#line 90\nint bad(){return missing;}', "src/recipe.in:90:18:"),
+        ('#line 0', "src/recipe.in:72:1:"),
+    ):
+        unit = source("bad-line.c", '#line 70 "src/recipe.in"\r\n#include "bad-line.h"\r\n\r\n' + code + "\r\n")
+        result = run(*CC, "-c", unit, fails=True)
+        assert target in result.stderr and code.splitlines()[-1] in result.stderr, result.stderr
+    source("bad-line.h", '#line 61 "input.idl"\nint f(){return unknown;}\n')
+    result = run(*CC, "-c", "bad-line.c", fails=True)
+    assert "src/recipe.in:72:1:" in result.stderr, result.stderr
+    unit = source("bad-line.c", '#include "bad-line.h"\n#line 50 "late.c"\nint x;\n')
+    result = run(*CC, "-c", unit, fails=True)
+    assert "input.idl:61:16:" in result.stderr, result.stderr
+    for arg in ("", "-1", "0x20", "33U", "2147483648", "429496729743", '22 L"a"', "9 extra",
+                '1 "unterminated', '2 "x" "y"', '3 "bad\\0name"'):
+        unit = source("bad-line.c", f"#line {arg}\n")
+        assert "#line" in run(*CC, "-E", unit, fails=True).stderr
+    print("ok   #line macros, escaped names, physical include lookup, repeated visits and diagnostics")
+
+
+def line_debug_info():
+    source("shared-line.h", '#line 401 "first.gen"\nstatic int f(int a) { return a + __LINE__; }\n')
+    paths = [source(f"unit{i}.c", f'''#include "shared-line.h"
+#line 201 "unit{i}.gen"
+int run{i}(int a) {{
+    int x = f(a);
+#line 940
+    return x + 2;
+}}
+''') for i in range(3)]
+    objects = [p.with_suffix(".o") for p in paths]
+    run(*CC, "-g", "-O0", "-c", "--repeat", "2", *paths)
+    before = [p.read_bytes() for p in objects]
+    run(*CC, "-g", "-O0", "-c", "--no-share-headers", *reversed(paths))
+    for i, path in enumerate(objects):
+        assert before[i] == path.read_bytes()
+        info = run("xcrun", "dwarfdump", "--debug-line", path).stdout
+        rows = set(re.findall(r"^0x[0-9a-f]+\s+(\d+)\s+\d+\s+(\d+)", info, re.M))
+        assert "first.gen" in info and f"unit{i}.gen" in info, info
+        assert {("401","3"), ("202","4"), ("940","4")} <= rows, info
+        run("xcrun", "dwarfdump", "--verify", path)
+    unit = source("large-line.c", '#line 2147483647 "large.in"\nint f(void) {\nreturn 1;\n}\n#line 1 "small.in"\nint g(void){return 2;}\n')
+    run(*CC, "-g", "-c", unit)
+    run("xcrun", "dwarfdump", "--verify", "large-line.o")
+    print("ok   #line maps in DWARF, shared headers and large line deltas")
+
+
 def target_limits():
     names = """
 __SCHAR_MAX__ __SHRT_MAX__ __INT_MAX__ __LONG_MAX__ __LONG_LONG_MAX__
