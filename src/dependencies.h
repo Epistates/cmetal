@@ -54,7 +54,7 @@ class Dependencies {
     }
 
 public:
-    explicit Dependencies(const Options &options) : opts(options), headers(options.inputs.size()) {}
+    explicit Dependencies(const Options &options) : opts(options), headers(options.deps.enabled ? options.inputs.size() : 0) {}
 
     void record(size_t index, const SourceStore &store, uint root, const Prepared &result) {
         if (!opts.deps.enabled) return;

@@ -54,9 +54,11 @@ const char *invalidSource(const cmetal_source &s) {
 }
 
 int perform(mc::Session &driver, const MemoryRequest *input, size_t argc, const char *const *argv,
-            FILE *out, FILE *err, cmetal_result &result) {
+            mc::CapturedStream &out, mc::CapturedStream &err, cmetal_result &result) {
     if (argc >= INT_MAX || (argc && !argv)) throw std::runtime_error("invalid compiler argument vector");
-    std::vector<const char *> arguments = {"cmetal"};
+    std::vector<const char *> arguments;
+    arguments.reserve(argc + 1);
+    arguments.push_back("cmetal");
     for (size_t i = 0; i < argc; ++i) {
         checkString(argv[i]);
         arguments.push_back(argv[i]);
@@ -66,8 +68,11 @@ int perform(mc::Session &driver, const MemoryRequest *input, size_t argc, const 
     opts.cpu = driver.cpu;
     opts.verify = driver.verify;
     opts.compileOnly = input != nullptr;
+    // Amortize queue submissions for independent sources. Parsing can
+    // override this limit. File requests keep the ordinary CLI default.
+    if (input && input->batch && !driver.cpu) opts.batchSize = mc::MaxBatchFiles;
     opts.parse(int(arguments.size()), arguments.data(), true);
-    if (!input) return mc::execute(opts, &driver, out, err);
+    if (!input) return mc::execute(opts, &driver, out.file(), err.file());
 
     if (opts.help || opts.showVersion || !opts.inputs.empty() || !opts.lists.empty() || opts.deps.enabled ||
         !opts.objectsOnly() || !opts.output.empty() || !opts.outdir.empty())
@@ -93,7 +98,8 @@ int perform(mc::Session &driver, const MemoryRequest *input, size_t argc, const 
         mc::Dependencies deps(opts);
         std::vector<mc::fs::path> objects;
         std::string text;
-        if (!mc::compile(opts, driver, files, deps, objects, text, err, nullptr, buffers.data()))
+        FILE *log = opts.profile || opts.stats ? err.file() : nullptr;
+        if (!mc::compile(opts, driver, files, deps, objects, text, log, nullptr, buffers.data()))
             throw std::runtime_error("unexpected in-memory compilation failure");
     }
     if (!input->batch) return result.err.empty() ? 0 : 1;
@@ -114,7 +120,7 @@ cmetal_result *request(cmetal_session *session, const MemoryRequest *input, size
             mc::CapturedStream out, err;
             driver.compiler.beginRequest({}, nullptr);
             try {
-                result->status = perform(driver, input, argc, argv, out.file(), err.file(), *result);
+                result->status = perform(driver, input, argc, argv, out, err, *result);
             } catch (const std::exception &e) {
                 driver.compiler.endEncoding();
                 std::fprintf(err.file(), "cmetal: error: %s\n", e.what());

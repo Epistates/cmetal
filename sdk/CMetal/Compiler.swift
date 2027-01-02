@@ -180,10 +180,23 @@ public final class Compiler: @unchecked Sendable {
 
     /// Compile independent translation units in order. Names may repeat.
     /// Source errors remain on the corresponding results. Invalid requests
-    /// and failures of the compiler or verification throw.
+    /// and failures of the compiler or verification throw. Use --batch-size
+    /// to override the group limit of 64 on CPU or 256 on Metal and Verify.
     public func compileBatch(_ sources: [Source], arguments: [String] = []) throws -> CompilationBatch {
         guard sources.allSatisfy({ !$0.filename.utf8.contains(0) }) else {
             throw CompilerError.invalidArgument("A source filename cannot contain a NUL byte.")
+        }
+        if sources.count == 1 {
+            let source = sources[0]
+            let owner = try ownedResult(arguments) { argc, argv in
+                source.filename.withCString { name in
+                    source.contents.withUnsafeBytes { bytes in
+                        var input = cmetal_source(filename: name, data: bytes.baseAddress, size: bytes.count)
+                        return cmetal_compile_batch(session, 1, &input, argc, argv)
+                    }
+                }
+            }
+            return CompilationBatch(taking: owner)
         }
         // Keep all pointers alive until C returns, without nesting one
         // withUnsafeBytes closure for every input in a large batch.

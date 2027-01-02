@@ -18,19 +18,24 @@ struct Session {
 class CapturedStream {
     char *data = nullptr;
     size_t length = 0;
-    FILE *stream = open_memstream(&data, &length);
+    FILE *stream = nullptr;
 public:
-    CapturedStream() {
-        if (!stream) throw std::runtime_error("cannot capture compiler output");
-    }
+    CapturedStream() = default;
     ~CapturedStream() {
         if (stream) std::fclose(stream);
         std::free(data);
     }
     CapturedStream(const CapturedStream &) = delete;
     CapturedStream &operator=(const CapturedStream &) = delete;
-    FILE *file() const { return stream; }
+    // Most in-memory requests fill the owned object or diagnostic directly.
+    // Open a stream only if the driver actually needs a FILE.
+    FILE *file() {
+        if (!stream) stream = open_memstream(&data, &length);
+        if (!stream) throw std::runtime_error("cannot capture compiler output");
+        return stream;
+    }
     std::string_view closeBytes() {
+        if (!stream) return {};
         int status = std::fclose(stream);
         stream = nullptr;
         if (status) throw std::runtime_error("cannot finish compiler output");

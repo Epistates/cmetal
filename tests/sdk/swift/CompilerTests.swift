@@ -160,7 +160,14 @@ final class CompilerTests: XCTestCase {
         let inputs = (0..<257).map { i in
             Compiler.Source(filename: "same.c", contents: "int f(void){return \(i);}")
         }
+        let defaults = try session.compileBatch(inputs)
+        XCTAssertEqual(defaults.compilations, defaults.pipelineCount > 0 ? 2 : 5)
+        XCTAssertEqual(defaults.submissions, defaults.pipelineCount > 0 ? 2 : 0)
+        let single = try session.compileBatch([inputs[0]])
+        XCTAssertEqual(single.compilations, 1)
+        XCTAssertEqual(single.results.first?.object, defaults.results.first?.object)
         let batch = try session.compileBatch(inputs, arguments: ["--batch-size", "256"])
+        XCTAssertEqual(batch.results.map(\.object), defaults.results.map(\.object))
         XCTAssertEqual(batch.compilations, 2)
         XCTAssertEqual(batch.results.count, inputs.count)
         XCTAssertTrue(batch.results.allSatisfy { $0.status == 0 })
