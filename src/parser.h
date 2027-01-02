@@ -136,8 +136,10 @@ enum : uint { LabelBuckets = 64, MaxUnionChoices = 1024 };
 struct UnionChoice {
     uint offset, member;
 };
-struct SizeState {
-    uint used, calls, rowSizes;
+// Additional state for a pending sizeof, call or compound assignment.
+// offset holds frame usage, a source position or the IR index of a load.
+struct OperatorState {
+    uint offset, calls, rowSizes;
 };
 struct Scratch {
     a64::Block assembly;
@@ -147,7 +149,7 @@ struct Scratch {
     Local locals[MaxLocals];
     Expr values[MaxValues];
     Operator operators[MaxOps];
-    SizeState sizes[MaxOps]; // frame and call storage before a possible VLA operand
+    OperatorState state[MaxOps];
     Frame frames[MaxFrames];
     ConstantStack constants, indices;
     GenericScratch generic;
@@ -315,9 +317,7 @@ struct Parser {
     void defer(uint k, uint arg) {
         if (pending == MaxOps - heldOps) { fail(DeepNesting); return; }
         uint base = k == ScalarCast ? i : k == ConstantP ? i - 2 : k == VoidCast ? result.addressed : depth;
-        // Only a sizeof frame needs SizeState. A call frame can use
-        // the same slot to retain the start of a nested invocation.
-        if (trace && k == CallOpen) scratch->sizes[pending].used = ts[i].pos;
+        if (trace && k == CallOpen) scratch->state[pending].offset = ts[i].pos;
         scratch->operators[pending++] = Operator{k, arg, base};
     }
     void beginSize(uint used) {
@@ -331,7 +331,7 @@ struct Parser {
         else {
             ++tentativeSizes;
             saved = result.arrayBytes | (result.addressed << 30) | (result.wideStack << 31);
-            scratch->sizes[pending - 1] = SizeState{used, result.calls, result.rowSizes};
+            scratch->state[pending - 1] = OperatorState{used, result.calls, result.rowSizes};
         }
         scratch->operators[pending - 1].base = saved;
     }
@@ -879,6 +879,8 @@ struct Parser {
             scratch->values[depth++] = lhs;
             if (heldValues + depth > result.temps) result.temps = heldValues + depth;
         }
+        if (k != '=' && !isAtomic(lhs.type))
+            scratch->state[pending] = OperatorState{result.ops - 1, result.calls, 0};
         scratch->operators[pending++] = Operator{k, lhs.place, lhs.type};
     }
     // Initializers and assignments perform the same conversion. An
@@ -1062,8 +1064,8 @@ struct Parser {
                     result.arrayBytes = op.base & 0x3fffffffu;
                     result.addressed = (op.base >> 30) & 1;
                     result.wideStack = op.base >> 31;
-                    SizeState saved = scratch->sizes[pending];
-                    used = saved.used;
+                    OperatorState saved = scratch->state[pending];
+                    used = saved.offset;
                     result.calls = saved.calls;
                     result.rowSizes = saved.rowSizes;
                 }
@@ -1083,6 +1085,15 @@ struct Parser {
                 if (!k) { fail(BadType); return; }
                 atomicUpdate(k, op.base, true);
                 return;
+            }
+            // A compound read and write form one evaluation with respect
+            // to a call on the right. Keep the address and its side effects
+            // in place. Move just the read to the join after the last call.
+            if (arithmetic && scratch->state[pending].calls != result.calls) {
+                uint at = scratch->state[pending].offset;
+                Op read = ir[at];
+                ir[at].kind = NoOp;
+                emit(read.kind, read.arg, read.slot, read.pc);
             }
             if (op.kind != '=') binary(arithmetic ? arithmetic : op.kind);
             if ((arithmetic || op.kind == '=') && !result.diag.error) writeValue(op.base, op.arg, keep);
@@ -1283,7 +1294,7 @@ struct Parser {
         if (!unevaluated) {
             ++result.calls;
             if (f.stride) callStorage(used, f.stride, f.type);
-            else if (trace && !result.diag.error) ir[result.ops - 1].pc = scratch->sizes[pending].used;
+            else if (trace && !result.diag.error) ir[result.ops - 1].pc = scratch->state[pending].offset;
         }
     }
 
@@ -1505,8 +1516,9 @@ struct Parser {
     void moveOperator(uint dst, uint from) {
         Operator op = scratch->operators[from];
         scratch->operators[dst] = op;
-        if (op.kind == SizeOf && op.base != None) scratch->sizes[dst] = scratch->sizes[from];
-        else if (trace && op.kind == CallOpen) scratch->sizes[dst].used = scratch->sizes[from].used;
+        if ((op.kind == SizeOf && op.base != None) || (compound(op.kind) && !isAtomic(op.base)))
+            scratch->state[dst] = scratch->state[from];
+        else if (trace && op.kind == CallOpen) scratch->state[dst].offset = scratch->state[from].offset;
     }
     MC_NOINLINE void suspendExpression(uint level, uint used) {
         if (heldValues + depth >= MaxValues || heldOps + pending > MaxOps ||

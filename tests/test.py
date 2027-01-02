@@ -181,6 +181,7 @@ def codegen_tests():
     frames.saved_registers()
     frames.loop_registers()
     frames.call_registers()
+    calls_codegen.compound_call_order()
     calls_codegen.tail_calls()
     calls_codegen.shared_tail_exits()
     calls_codegen.implicit_tail_exit()

@@ -7,6 +7,7 @@
 - Add [`--facts`](docs/guide.md#inspect-function-output) to report function sizes, optimization counts and direct branch targets as JSON Lines in the CLI, worker and SDK.
 - Keep scalar floating point operands and results in arm64 registers across eligible operations. Preserve each rounding step, including conversions between precisions.
 - Keep frequently used local variables in saved registers when inlining or a tail call removes the last ordinary call in a function.
+- Read the target of a compound assignment after a call on the right that can modify it. Evaluate the target address once.
 - Fix argument reuse in expanded inline calls when a parameter appears again after a binary operation.
 - Scan normalized lines and copy independent output ranges in parallel on Metal. Copy short lines directly and expand single token object macros in place. Preserve macro order and the physical origin of every byte.
 - Parallelize more of declaration indexing and object layout on Metal. Add SIMD scanning and work sharing on the CPU, including large individual files. Use `CMETAL_CPU_JOBS` to limit CPU workers.

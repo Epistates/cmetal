@@ -5,6 +5,54 @@ from pathlib import Path
 from .harness import CC, CLANG, ROOT, run, source
 
 
+def compound_call_order():
+    # The call can modify the target itself. Its write must precede
+    # the single read/modify/write operation, even across a join.
+    program = source("compound-order.c", """
+typedef int Vec __attribute__((vector_size(16)));
+static unsigned cells[2] = {2, 77};
+static int indices, calls;
+static int index_once(void) { ++indices; return 0; }
+static unsigned set(void) { ++calls; cells[0] |= 128u; return 1; }
+static int replace(int *p) { *p = 9; return 3; }
+static volatile struct Bits { unsigned b:6, rest:8; } bits;
+static int reset_bits(void) { bits.b = 31; bits.rest = 217; return 2; }
+static int inner, outer;
+static int change_both(void) { inner = 11; outer = 20; return 3; }
+static double _Complex z;
+static double reset_z(void) { z = __builtin_complex(2.,3.); return 4.; }
+static Vec v;
+static Vec reset_v(void) { v = (Vec){4,5,6,7}; return (Vec){9,8,7,6}; }
+int main(int argc, char **argv) {
+    unsigned (*fn)(void) = set;
+    unsigned got = (cells[index_once()] |= argc ? fn() : 5);
+    if (got != 131 || cells[0] != got || cells[1] != 77 || indices != 1 || calls != 1) return 1;
+    int local = 2;
+    int result = (local -= replace(&local));
+    if (result != 6 || local != 6) return 2;
+    bits.b = 8;
+    if ((bits.b >>= reset_bits()) != 7 || bits.b != 7 || bits.rest != 217) return 3;
+    outer += inner *= change_both();
+    if (outer != 53 || inner != 33) return 4;
+    local += ({ int value = replace(&local); value + 1; });
+    if (local != 13) return 5;
+    z *= reset_z();
+    if (__real__ z != 8. || __imag__ z != 12.) return 6;
+    v += reset_v();
+    for (int i=0;i<4;++i) if (v[i]!=13) return 7;
+    cells[index_once()] += sizeof(set());
+    if (cells[0] != 135 || indices != 2 || calls != 1) return 8;
+    return 0;
+}
+""")
+    run(*CLANG, "-std=gnu17", program, "-o", "order-clang")
+    run("./order-clang")
+    for level in range(4):
+        run(*CC, "-g", "-std=gnu17", f"-O{level}", program, "-o", "order")
+        run("./order")
+    print("ok   compound assignment after calls, one address, branches, bit-fields, nested, complex and vector targets")
+
+
 def tail_calls():
     declarations = """
 typedef unsigned long W;
