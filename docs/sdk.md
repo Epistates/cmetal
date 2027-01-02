@@ -194,3 +194,16 @@ make profile-sdk CMETAL_MODE=--metal
 ```
 
 Profiling defaults to the CPU. `--metal` here selects the SDK's Metal mode and runs the CLI with its default mode. `--verify` includes reference work. The CLI sample includes launch and file I/O. Session creation is separate. The first in-memory call can create pipelines. The median covers only subsequent in-memory requests, including the Swift result copy. The resident file request includes file I/O. The final compiler report describes the last in-memory request. Use a quiet machine for comparisons.
+
+## Compare separate and batched requests
+
+The [batch client](../examples/sdk/batch/main.swift) checks individual objects, function facts and diagnostics against a CPU session. It includes repeated filenames, one large function among small ones, a shared header and a batch with two expected failures.
+
+```sh
+make sdk-batch-stats
+make profile-sdk-batch SDK_REPEATS=6
+make metal-archive
+CMETAL_BINARY_ARCHIVE="$PWD/build/device.metallib" make profile-sdk-batch CMETAL_MODE=--metal SDK_REPEATS=6
+```
+
+The timing client warms both paths, alternates which goes first, and reports median elapsed and process CPU time. Use an even repetition count for balanced order. Both measurements include the Swift copies. Source construction, reference generation and output comparisons run outside the timers.

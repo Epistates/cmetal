@@ -46,6 +46,7 @@ def sources():
                  "include/cmetal.h", "include/module.modulemap", "sdk/library.s", "sdk/cmetal.mm",
                  "sdk/CMetal/Compiler.swift", "tests/sdk/client.c", "tests/sdk/check.sh",
                  "tests/sdk/swift/CompilerTests.swift", "examples/sdk/compile.c", "examples/sdk/profile/main.swift",
+                 "examples/sdk/batch/main.swift",
                  "tests/test.py", "tests/quick_start.py", "tests/metal_archive.py", "tests/compiler_cases/harness.py",
                  "project.yml", "cmetal.xcodeproj/project.pbxproj"):
         if name not in entries:

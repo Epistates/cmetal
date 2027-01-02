@@ -20,8 +20,9 @@ Start with `make test`. On a Mac with a visible GPU, follow with `make test-meta
 | `make test-metal` | Runs the same suite with Metal and CPU object and diagnostic comparisons |
 | `make test-archive` | Standalone CLI, tool selection, corrupt cache recovery, pipeline validation and cancellation using simulated tools. Included in `make test` |
 | `make test-sdk` | [C and Swift clients](sdk.md) on CPU, ABI, virtual sources, independent batches, object parity with the CLI, Clang linkage, concurrency and diagnostics |
-| `make test-sdk-metal` | Same clients with Metal and CPU comparison. Xcode's `testSDK` also runs the Swift work-count client |
+| `make test-sdk-metal` | Same clients with Metal and CPU comparison. Xcode's `testSDK` also runs the Swift profiling clients in counts mode |
 | `make sdk-stats` | File and in-memory requests with byte comparisons and no elapsed times. Use `CMETAL_MODE=--verify` on a GPU |
+| `make sdk-batch-stats` | [Independent SDK requests](sdk.md#compare-separate-and-batched-requests) with CPU comparison, including mixed failures. Use `make profile-sdk-batch` for alternating measurements. |
 | `make profile-sdk` | [Profile](sdk.md#metal-verification-and-profiling) a new and a resident SDK session on a quiet machine |
 | `make test-sanitize` | Runs the CPU suite and C SDK client with AddressSanitizer and UndefinedBehaviorSanitizer. Use `make test-sdk-sanitize` for just the C client |
 | `make test-tsan` | Runs the CPU frontend group under ThreadSanitizer, including parallel preprocessing, parsing, object generation and retries |

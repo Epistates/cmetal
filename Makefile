@@ -29,6 +29,7 @@ CLI_FLAGS = $(COMPILER_FLAGS) -Wl,-sectcreate,__TEXT,__mcpipelines,tests/pipelin
 .PHONY: boot boot-run test-boot test-boot-metal
 .PHONY: check-docs dist test-archive demo
 .PHONY: sdk test-sdk test-sdk-c test-sdk-swift test-sdk-metal test-sdk-sanitize sdk-stats profile-sdk
+.PHONY: sdk-batch-stats profile-sdk-batch
 all: build/cmetal
 
 demo: build/cmetal
@@ -136,6 +137,14 @@ sdk-stats: SDK_REPORT = --stats
 profile-sdk: SDK_REPORT = --profile
 sdk-stats profile-sdk: build/cmetal-profile build/cmetal
 	$< $(SDK_MODE) $(SDK_REPORT) "$(SDK_INPUT)" $(SDK_REPEATS)
+
+build/cmetal-batch: examples/sdk/batch/main.swift build/swift/Compiler.o
+	$(SWIFTC) $(SWIFT_TARGET) -O $(SDK_LINK) $^ -o $@
+
+sdk-batch-stats: SDK_REPORT = --stats
+profile-sdk-batch: SDK_REPORT = --profile
+sdk-batch-stats profile-sdk-batch: build/cmetal-batch
+	$< $(SDK_MODE) $(SDK_REPORT) $(SDK_REPEATS)
 
 build/lines.metallib: examples/metal/line_numbers.metal scripts/metal-tool.sh Makefile | build
 	$(METAL_TOOL) metal $(METALFLAGS) $< -o $@

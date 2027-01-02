@@ -19,6 +19,7 @@ let package = Package(
             ]
         ),
         .executableTarget(name: "cmetal-profile", dependencies: ["CMetal"], path: "examples/sdk/profile"),
+        .executableTarget(name: "cmetal-batch", dependencies: ["CMetal"], path: "examples/sdk/batch"),
         .testTarget(name: "CMetalTests", dependencies: ["CMetal"], path: "tests/sdk/swift")
     ]
 )

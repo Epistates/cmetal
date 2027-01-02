@@ -43,7 +43,7 @@
 
 - (void)testSDK {
     // The archive setting comes from the active scheme, just like the CLI tests.
-    [self runTool:@"make" arguments:@[@"test-sdk", @"sdk-stats", @"CMETAL_MODE=--verify"]];
+    [self runTool:@"make" arguments:@[@"test-sdk", @"sdk-stats", @"sdk-batch-stats", @"CMETAL_MODE=--verify"]];
 }
 
 - (void)testWorkCounts {
