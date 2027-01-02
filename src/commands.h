@@ -70,12 +70,39 @@ inline void usage(FILE *out) {
               "  --repeat N  repeat each batch with cached buffers and pipelines, write once\n", out);
 }
 
+// Index target macros once by the first letter after "__". A file
+// containing only __builtin_* names should not require one scan per macro.
+inline bool predefinedName(std::string_view name) {
+    if (name.size() < 7 || name[0] != '_' || name[1] != '_') return false;
+    struct Index {
+        uint first[256]{};
+        uint next[std::size(pp::Processor::predefinedNames)]{};
+        constexpr Index() {
+            for (size_t i = 0; i < std::size(next); ++i) {
+                auto &head = first[uchar(pp::Processor::predefinedNames[i][2])];
+                next[i] = head;
+                head = i + 1;
+            }
+        }
+    };
+    static constexpr Index index;
+    for (uint i = index.first[uchar(name[2])]; i; i = index.next[i - 1])
+        if (name == pp::Processor::predefinedNames[i - 1]) return true;
+    return false;
+}
+
 inline bool needsPreprocessing(std::string_view source) {
     if (source.find('#') != std::string::npos || source.find("\\\n") != std::string::npos ||
-        source.find("\\\r") != std::string::npos || source.find("_Pragma") != std::string::npos) return true;
-    if (source.find("__") != std::string::npos)
-        for (const char *name : pp::Processor::predefinedNames)
-            if (source.find(name) != std::string::npos) return true;
+        source.find("\\\r") != std::string::npos) return true;
+    size_t end = 0;
+    while ((end = source.find('_', end)) != std::string_view::npos) {
+        size_t at = end++;
+        if (end == source.size() || (source[end] != '_' && source[end] != 'P') ||
+            (at && word(uchar(source[at - 1])))) continue;
+        while (end < source.size() && word(uchar(source[end]))) ++end;
+        auto name = source.substr(at, end - at);
+        if (name == "_Pragma" || predefinedName(name)) return true;
+    }
     return false;
 }
 

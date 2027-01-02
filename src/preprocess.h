@@ -416,6 +416,7 @@ struct Processor {
                   SignedCharName, UnsignedCharName, SignedShortName, UnsignedShortName,
                   SignedIntName, UnsignedIntName, SignedLongName, UnsignedLongName,
                   SignedLongLongName, UnsignedLongLongName,
+                  UnsignedMax, LongMax, UnsignedLongMax, LongLongMax, UnsignedLongLongMax,
                   SmallNumber = 64 };
 #define MC_PREDEFINED(X) \
     X("__LINE__", LineNumber) X("__FILE__", FileName) X("__STDC_VERSION__", CVersion) \
@@ -438,6 +439,21 @@ struct Processor {
     X("__INT16_TYPE__", SignedShortName) X("__UINT16_TYPE__", UnsignedShortName) \
     X("__INT32_TYPE__", SignedIntName) X("__UINT32_TYPE__", UnsignedIntName) \
     X("__INT64_TYPE__", SignedLongLongName) X("__UINT64_TYPE__", UnsignedLongLongName) \
+    X("__SCHAR_MAX__", SmallNumber + 127) X("__SHRT_MAX__", SmallNumber + 32767) \
+    X("__INT_MAX__", WideMax) X("__LONG_MAX__", LongMax) \
+    X("__LONG_LONG_MAX__", LongLongMax) X("__INT8_MAX__", SmallNumber + 127) \
+    X("__UINT8_MAX__", SmallNumber + 255) X("__INT16_MAX__", SmallNumber + 32767) \
+    X("__UINT16_MAX__", SmallNumber + 65535) X("__INT32_MAX__", WideMax) \
+    X("__UINT32_MAX__", UnsignedMax) X("__INT64_MAX__", LongLongMax) \
+    X("__UINT64_MAX__", UnsignedLongLongMax) X("__INTMAX_MAX__", LongMax) \
+    X("__UINTMAX_MAX__", UnsignedLongMax) X("__INTPTR_MAX__", LongMax) \
+    X("__UINTPTR_MAX__", UnsignedLongMax) X("__SIZE_MAX__", UnsignedLongMax) \
+    X("__PTRDIFF_MAX__", LongMax) X("__BOOL_WIDTH__", TargetOne) \
+    X("__LLONG_WIDTH__", SmallNumber + 64) X("__POINTER_WIDTH__", SmallNumber + 64) \
+    X("__UINTPTR_WIDTH__", SmallNumber + 64) X("__INTMAX_WIDTH__", SmallNumber + 64) \
+    X("__UINTMAX_WIDTH__", SmallNumber + 64) X("__FLT16_MANT_DIG__", SmallNumber + 11) \
+    X("__FLT_MANT_DIG__", SmallNumber + 24) X("__DBL_MANT_DIG__", SmallNumber + 53) \
+    X("__LDBL_MANT_DIG__", SmallNumber + 53) \
     X("__SIZEOF_SHORT__", SmallNumber + 2) X("__SIZEOF_INT__", WideBytes) X("__SIZEOF_FLOAT__", WideBytes) \
     X("__SIZEOF_LONG__", PointerBytes) X("__SIZEOF_LONG_LONG__", PointerBytes) \
     X("__SIZEOF_DOUBLE__", PointerBytes) X("__SIZEOF_LONG_DOUBLE__", PointerBytes) \
@@ -458,8 +474,7 @@ struct Processor {
     X("__BYTE_ORDER__", LittleEndian) X("__ORDER_LITTLE_ENDIAN__", LittleEndian) \
     X("__ORDER_BIG_ENDIAN__", BigEndian) X("__ORDER_PDP_ENDIAN__", PdpEndian)
 #ifndef __METAL_VERSION__
-    // The host only needs substring checks when deciding whether an
-    // otherwise plain source may contain a predefined macro.
+    // Also use this list for the host's plain source check.
 #define MC_SPELLING(name, value) name,
     static constexpr const char *predefinedNames[] = {MC_PREDEFINED(MC_SPELLING)};
 #undef MC_SPELLING
@@ -957,6 +972,13 @@ struct Processor {
                 if (!put(c == '\n' ? 'n' : c == '\r' ? 'r' : c, t.site)) return false;
             }
             if (!put('"', t.site)) return false;
+        } else if (which >= UnsignedMax && which <= UnsignedLongLongMax) {
+            // Keep each suffix on the original token for _Generic and #.
+            LIT char *digits = which == UnsignedMax ? "4294967295U" :
+                               which == LongMax ? "9223372036854775807L" :
+                               which == UnsignedLongMax ? "18446744073709551615UL" :
+                               which == LongLongMax ? "9223372036854775807LL" : "18446744073709551615ULL";
+            for (uint i = 0; digits[i]; ++i) if (!put(uchar(digits[i]), t.site)) return false;
         } else {
             uint level = state->inputCount - 1;
             if (level && state->inputs[1].file == job->preamble) --level;

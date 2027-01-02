@@ -47,6 +47,7 @@ def frontend_tests():
     macros.macro_operators()
     macros.saved_macros()
     macros.multiline_macros()
+    macros.target_limits()
     macros.file_descriptors()
     macros.macro_prescan()
     macros.macro_limits()

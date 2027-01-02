@@ -370,6 +370,42 @@ void report(void) {
     print("ok   multiline invocations, prescan, stringification, physical positions and target macros")
 
 
+def target_limits():
+    names = """
+__SCHAR_MAX__ __SHRT_MAX__ __INT_MAX__ __LONG_MAX__ __LONG_LONG_MAX__
+__INT8_MAX__ __UINT8_MAX__ __INT16_MAX__ __UINT16_MAX__ __INT32_MAX__ __UINT32_MAX__
+__INT64_MAX__ __UINT64_MAX__ __INTMAX_MAX__ __UINTMAX_MAX__ __INTPTR_MAX__ __UINTPTR_MAX__
+__SIZE_MAX__ __PTRDIFF_MAX__ __BOOL_WIDTH__ __LLONG_WIDTH__ __POINTER_WIDTH__
+__UINTPTR_WIDTH__ __INTMAX_WIDTH__ __UINTMAX_WIDTH__
+__FLT16_MANT_DIG__ __FLT_MANT_DIG__ __DBL_MANT_DIG__ __LDBL_MANT_DIG__
+"""
+    # Compare literal suffixes as well as values. A source with no
+    # directives must take the same path as a header or macro expansion.
+    unit = source("limits_target.c", names)
+    expected = run(*CLANG, "-E", "-P", unit).stdout.split()
+    assert len(expected) == len(names.split()) and all(item[0].isdigit() for item in expected)
+    assert run(*CC, "-E", unit).stdout.split() == expected
+    unit = source("limits_plain.c", "unsigned long long limits[] = {" + ",".join(names.split()) + "};")
+    run(*CC, "-c", unit, "-o", "limits_predefined.o")
+    unit.write_text("unsigned long long limits[] = {" + ",".join(expected) + "};")
+    run(*CC, "-c", unit, "-o", "limits_literal.o")
+    assert Path("limits_predefined.o").read_bytes() == Path("limits_literal.o").read_bytes()
+    typed = source("limits_types.c", """
+#if !defined(__LONG_LONG_MAX__) || __INT_MAX__ != 2147483647 || __DBL_MANT_DIG__ != 53
+#error wrong target limits
+#endif
+#define LIMIT(T) __ ## T ## _MAX__
+#define CHECK(T, type) _Static_assert(_Generic(LIMIT(T), type: 1, default: 0), "wrong type")
+CHECK(UINT32, unsigned int);
+CHECK(INT64, long long);
+CHECK(INTMAX, long);
+CHECK(SIZE, unsigned long);
+CHECK(UINT64, unsigned long long);
+""")
+    run(*CC, "-std=c11", "-c", typed, "-o", "limit_types.o")
+    print("ok   Darwin integer limits, literal suffixes, widths and floating precision match Clang")
+
+
 def file_descriptors():
     unit = source("descriptors.c", r"""
 #include <sys/types.h>
