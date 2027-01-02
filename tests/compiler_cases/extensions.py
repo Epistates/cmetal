@@ -179,7 +179,35 @@ def builtin_library_calls():
         assert sorted(imports) == sorted(expected), imports
         run(*CLANG, "builtin.o", "-o", "builtin")
         run("./builtin")
-    print("ok   libSystem memory and string builtins, one import per name with and without string.h")
+    extra = """int main(int argc, char **argv) {
+    int *zero = __builtin_calloc(4, sizeof(int));
+    if (!zero || zero[2]) return 1;
+    __builtin_free(zero);
+    int *p = __builtin_malloc(sizeof(int));
+    if (!p) return 2;
+    p[0] = __builtin_abs(-argc);
+    int *next = __builtin_realloc(p, 2 * sizeof(int));
+    if (!next || next[0] != argc) __builtin_abort();
+    __builtin_free(next);
+    if (__builtin_labs(-12345678901L) != 12345678901L ||
+        __builtin_llabs(-98765432109LL) != 98765432109LL) return 3;
+#ifdef MIXED
+    if (abs(-argc) != argc) abort();
+#endif
+    if (argc > 1) __builtin_exit(19);
+    return 0;
+}
+"""
+    expected = {"_" + f for f in ("malloc", "calloc", "realloc", "free", "abs", "labs", "llabs", "abort", "exit")}
+    for header in ("", "#include <stdlib.h>\n#define MIXED\n"):
+        unit = source("stdlib-builtins.c", header + extra)
+        run(*CC, "-O3", "-c", unit, "-o", "stdlib-builtins.o")
+        imports = run("xcrun", "nm", "-uj", "stdlib-builtins.o").stdout.splitlines()
+        assert sorted(imports) == sorted(expected), imports
+        run(*CLANG, "stdlib-builtins.o", "-o", "stdlib-builtins")
+        run("./stdlib-builtins")
+        assert run("./stdlib-builtins", "exit", fails=True).returncode == 19
+    print("ok   typed libSystem builtins, shared imports with string.h and stdlib.h and headerless calls")
 
 
 def generic_selection():

@@ -381,6 +381,15 @@ MC_NOINLINE inline uint builtinKeyword(DEV const uchar *s, uint length) {
     KEY("strncmp", LibStrncmp);
     KEY("strcpy", LibStrcpy);
     KEY("strchr", LibStrchr);
+    KEY("abort", LibAbort);
+    KEY("exit", LibExit);
+    KEY("malloc", LibMalloc);
+    KEY("calloc", LibCalloc);
+    KEY("realloc", LibRealloc);
+    KEY("free", LibFree);
+    KEY("abs", LibAbs);
+    KEY("labs", LibLabs);
+    KEY("llabs", LibLLabs);
 #define MC_BIT_QUERY(name, k) KEY(name, k); KEY(name "l", k##L); KEY(name "ll", k##LL)
     MC_BIT_QUERY("ffs", Ffs);
     MC_BIT_QUERY("clz", Clz);

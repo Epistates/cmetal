@@ -162,6 +162,36 @@ double _Complex product(double _Complex a, double _Complex b) { return a * b; }
     print("ok   deterministic function facts, optimization counts and failure isolation")
 
 
+def function_attributes():
+    # Check names on both declarations and definitions. noipa excludes
+    # inlining, while noclone alone can still allow ordinary inlining.
+    provider = source("provider.c", """
+int frozen(int) __attribute__((__noipa__));
+int frozen(int x) { return x+11; }
+__attribute__((noclone, no_icf, __const__, __nothrow__)) int plus(int x) { return x+13; }
+""")
+    caller = source("check-attrs.c", """
+int frozen(int);
+int plus(int) __attribute__((pure));
+static int local(int x) __attribute__((noipa)) { return x+5; }
+static int simple(int x) __attribute__((__noclone__, const)) { return x+7; }
+int main(void) {
+    int n = frozen(1) + plus(1) + local(1) + simple(1);
+    return n != 40;
+}
+""")
+    for provider_first in (True, False):
+        inputs = [provider, caller] if provider_first else [caller, provider]
+        result = run(*CC, "-std=gnu17", "-O3", "--facts", "--batch-size", "1", *inputs, "-o", "attrs")
+        run("./attrs")
+        rows = {r["input"]: r for r in map(json.loads, result.stdout.splitlines())}
+        facts = rows[str(caller)]
+        assert facts["cross_file_inlines"] == 1, facts
+        main = next(f for f in facts["functions"] if f["name"] == "main")
+        assert {b["target"] for b in main["direct_branches"]} == {"_frozen", "_local"}, main
+    print("ok   noipa excludes local and cross-file inlining, noclone retains both")
+
+
 def whole_program():
     # Reorder inputs and force caller and provider into different batches.
     # The second pass must use the exact preprocessed bytes of the caller.

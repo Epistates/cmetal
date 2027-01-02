@@ -105,7 +105,7 @@ MC_NOINLINE inline Diagnostic readAttributes(DEV const uchar *src, DEV const Tok
         ++i;
         while (ts[i].kind != ')') {
             Token name = ts[i++];
-            if (name.kind != Ident) return issue(name, BadAttribute);
+            if (name.kind != Ident && name.kind != Const) return issue(name, BadAttribute);
             DEV const uchar *p = src + name.pos;
             uint len = name.value;
             if (len > 4 && p[0] == '_' && p[1] == '_' && p[len-2] == '_' && p[len-1] == '_') {
@@ -114,7 +114,12 @@ MC_NOINLINE inline Diagnostic readAttributes(DEV const uchar *src, DEV const Tok
             }
             if (member && matches(p, len, "packed")) attrs.flags |= AttrPacked;
             else if (matches(p, len, "used")) attrs.flags |= AttrUsed;
-            else if (matches(p, len, "noinline")) attrs.flags |= AttrNoInline;
+            // No cloning or identical code folding pass runs in CMetal.
+            // noipa also excludes these functions from both inliners.
+            else if (matches(p, len, "noinline") || matches(p, len, "noipa")) attrs.flags |= AttrNoInline;
+            else if (matches(p, len, "noclone") || matches(p, len, "no_icf") ||
+                     matches(p, len, "nothrow") || matches(p, len, "pure") || matches(p, len, "const"))
+                attrs.flags |= AttrFunctionOnly;
             else if (matches(p, len, "weak")) attrs.flags |= AttrWeak;
             else if (matches(p, len, "weak_import")) attrs.flags |= AttrWeakImport;
             else if (matches(p, len, "constructor") || matches(p, len, "destructor")) {
@@ -271,7 +276,10 @@ MC_NOINLINE inline Diagnostic bindAttributes(DEV Unit *u, DEV CustomSection *sec
         DEV Symbol &f = fs[j];
         Attributes a = f.attrs;
         if (!(a.flags || a.section || a.alias)) continue;
-        if ((a.flags & AttrNoInline) && f.storage) return issue(ts[f.name], BadAttribute);
+        if ((a.flags & (AttrNoInline | AttrFunctionOnly)) && f.storage) return issue(ts[f.name], BadAttribute);
+        // These hints require a function declaration. Once checked they
+        // neither inhibit ordinary inlining nor license removing calls.
+        f.attrs.flags &= ~AttrFunctionOnly;
         if ((a.flags & AttrHook) && (f.storage || a.alias || !isVoid(f.type) || f.arity ||
                                      f.paramList == VariadicList || (a.flags & AssemblyBody)))
             return issue(ts[f.name], BadAttribute);

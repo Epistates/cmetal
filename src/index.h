@@ -479,9 +479,25 @@ MC_NOINLINE inline Diagnostic staticCompounds(DEV Unit *u, DEV const uchar *src,
 }
 
 inline Symbol libraryPrototype(uint k, uint character) {
+    Symbol f = {};
+    if (k >= LibAbort) {
+        if (k == LibAbort || k == LibExit || k == LibFree) {
+            f.type = VoidType;
+            f.arity = uint(k != LibAbort);
+            f.types[0] = k == LibFree ? Pointer : IntType;
+        } else if (k >= LibAbs) {
+            f.type = f.types[0] = k == LibAbs ? IntType : k == LibLabs ? LongType : LongLongType;
+            f.arity = 1;
+        } else {
+            f.type = Pointer;
+            f.arity = k == LibMalloc ? 1 : 2;
+            f.types[0] = k == LibRealloc ? Pointer : SizeType;
+            f.types[1] = SizeType;
+        }
+        return f;
+    }
     uint p = k >= LibStrlen ? character + Pointer : Pointer;
     uint readOnly = p | ConstQual;
-    Symbol f = {};
     f.type = k == LibStrlen ? SizeType : (k == LibMemcmp || k == LibStrcmp || k == LibStrncmp) ? IntType : p;
     f.arity = k == LibStrlen ? 1 : (k <= LibMemchr || k == LibStrncmp) ? 3 : 2;
     f.types[0] = k == LibMemcpy || k == LibMemmove || k == LibMemset || k == LibStrcpy ? p : readOnly;
@@ -821,10 +837,10 @@ MC_NOINLINE inline void mergeDeclaration(DEV Unit *u, DEV const uchar *src, DEV 
 
 MC_NOINLINE inline void bindBuiltins(DEV Unit *u, DEV const uchar *src, DEV const Chunk *chunks,
         DEV Token *ts, DEV Symbol *fs, DEV uint *table, uint slots) {
-    // Share regular prototypes with <string.h> when available. Otherwise
+    // Share regular prototypes with library headers when available. Otherwise
     // install an import private to the builtin, without making the plain
     // C spelling visible. Unused imports never reach the object file.
-    uint library[LibStrchr - LibMemcpy + 1] = {};
+    uint library[LastLibrary - LibMemcpy + 1] = {};
     for (uint b = 0; b * ChunkSize < u->size; ++b) {
         if (!(chunks[b].flags & HasLibcalls)) continue;
         uint end = chunks[b].first + chunks[b].count;

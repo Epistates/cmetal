@@ -201,6 +201,7 @@ def codegen_tests():
     optimization.optimized_conditions()
     optimization.value_optimization()
     optimization.function_facts()
+    optimization.function_attributes()
     optimization.whole_program()
     optimization.program_batches()
     optimization.folded_calls()

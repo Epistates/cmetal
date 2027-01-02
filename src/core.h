@@ -165,6 +165,7 @@ enum Kind : uint {
     StaticCompound, Generic, GenericArm, ChooseArm, GenericSkip,
     ChooseExpr, TypesCompatible, ConstantP, AutoType, TypeOf, TypeOfUnqual, Attribute, AlignSpec, Assembly,
     LibMemcpy, LibMemmove, LibMemset, LibMemcmp, LibMemchr, LibStrlen, LibStrcmp, LibStrncmp, LibStrcpy, LibStrchr,
+    LibAbort, LibExit, LibMalloc, LibCalloc, LibRealloc, LibFree, LibAbs, LibLabs, LibLLabs, LastLibrary = LibLLabs,
     // GNU integer queries, each in int, long and long long variants.
     Ffs, FfsL, FfsLL, Clz, ClzL, ClzLL, Ctz, CtzL, CtzLL, Clrsb, ClrsbL, ClrsbLL,
     Popcount, PopcountL, PopcountLL, Parity, ParityL, ParityLL,
@@ -182,7 +183,7 @@ inline bool gnuAtomic(uint k) { return k >= GnuLoad && k <= GnuNandFetch; }
 static_assert(GnuCAS - GnuLoad == AtomicCAS - AtomicLoad && GnuNandFetch - GnuAddFetch == AtomicNand - AtomicAdd,
               "GNU atomic operation order");
 inline bool overflowBuiltin(uint k) { return k >= AddOverflow && k <= UMulLLOverflow; }
-inline bool libraryBuiltin(uint k) { return k >= LibMemcpy && k <= LibStrchr; }
+inline bool libraryBuiltin(uint k) { return k >= LibMemcpy && k <= LastLibrary; }
 
 // Odd integer IDs are unsigned. _Bool has the lowest rank. Plain char
 // has a separate identity under both signed and unsigned representations.
@@ -405,7 +406,8 @@ inline Token linkName(Token t) {
 enum Storage : uint { Routine, Imported, Tentative, Initialized };
 enum : uint { AttrUsed = 1, AttrWeak = 2, AttrWeakImport = 4, WeakBody = 8, AssemblyBody = 16,
               AttrNoInline = 32, AttrDefault = 64, AttrHidden = 128,
-              AttrVisibility = AttrDefault | AttrHidden, AttrHook = 256, AttrPacked = 512, ThreadStorage = 1024 };
+              AttrVisibility = AttrDefault | AttrHidden, AttrHook = 256, AttrPacked = 512, ThreadStorage = 1024,
+              AttrFunctionOnly = 2048 };
 struct Alignment {
     uint bytes, standard;
 };
