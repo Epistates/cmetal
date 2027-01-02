@@ -2,6 +2,7 @@ import re
 import os
 import random
 from pathlib import Path
+from unittest.mock import patch
 
 from .harness import CC, CLANG, MODE, ROOT, run, source, worker_for_test
 
@@ -48,7 +49,7 @@ def expression(rng, depth):
     return f"({a} {op} {b})"
 
 
-def differential():
+def differential_sources():
     rng = random.Random(719)
     names = ["nested", "conditions", "loops", "assignments", "spill", "priority"]
     functions = [(ROOT / "tests/operations.c").read_text()]
@@ -85,20 +86,30 @@ int main(void) {{
     return 0;
 }}
 """)
-    run(*CC, "-c", candidate, "-o", "mc.o")
+    return candidate, harness, len(names) * 19 * 9
+
+
+def differential():
+    candidate, harness, count = differential_sources()
+    # The host object is identical across builds. A shared optimization
+    # error can pass CPU/Metal verification and still fail at execution.
+    run(*CLANG, "-c", harness, "-o", "harness.o")
+    run(*CLANG, "harness.o", candidate, "-o", "expected")
+    expected = run("./expected").stdout.splitlines()
+    for level in ("-O0", "-O2", "-O1"):
+        run(*CC, level, "-c", candidate, "-o", "mc.o")
+        run(*CLANG, "harness.o", "mc.o", "-o", "actual")
+        actual = run("./actual").stdout.splitlines()
+        assert len(actual) == len(expected), (level, len(actual), len(expected))
+        for a, e in zip(actual, expected):
+            assert a == e, f"{level} got {a}, Clang returned {e}"
+    # The default level must match explicit -O1, even after a repeated build.
     run(*CC, "--repeat", "2", "-c", candidate, "-o", "again.o")
     assert Path("mc.o").read_bytes() == Path("again.o").read_bytes()
     info = run("otool", "-hrv", "mc.o").stdout
     assert "ARM64" in info and "BR26" in info and "_tick" in info
     assert "_unused" not in run("nm", "mc.o").stdout
-    run(*CLANG, harness, "mc.o", "-o", "actual")
-    run(*CLANG, harness, candidate, "-o", "expected")
-    actual = run("./actual").stdout.splitlines()
-    expected = run("./expected").stdout.splitlines()
-    assert len(actual) == len(expected)
-    for a, e in zip(actual, expected):
-        assert a == e, f"got {a}, Clang returned {e}"
-    print(f"ok   {len(names)*19*9:,} function results match Clang, plus ABI, side effects and object checks")
+    print(f"ok   {count:,} function results per level match Clang at -O0, -O1 and -O2, plus ABI and side effects")
 
 
 def boundaries():
@@ -183,8 +194,8 @@ def declaration_headers():
 
 
 def routine_layout():
-    # Compare a single large file with the same file inside a batch. The
-    # first grid may use a SIMD prefix. The second always lays out in order.
+    # Compare the same file on its own and in a mixed batch. Reordering
+    # changes the base offsets of the shared symbol, IR and code arenas.
     # Vary string lengths and local/export positions across group boundaries.
     units = []
     for n in (31, 32, 33, 63, 64, 65, 257, 1025):
@@ -202,22 +213,47 @@ def routine_layout():
         "int last(int n){return a0(n)+1;}",
         "const char *last(void){return __func__;}",
         "int last = 42;",
+        "int a0(int); extern int a42(int); int a94(int);",
+        "int last(int); int last(int n){return a73(a94(n));}",
+        "static int last(int); static int last(int n){return n;}",
+        "inline int last(int n){return a43(n);}",
         "int last(void) __attribute__((weak)); int last(void){return 1;}",
     )):
         units.append(source(f"layout-other-{j}.c", prefix + end))
 
     for opts in (("-O0",), ("-O2",), ("-O1", "-g")):
-        run(*CC, *opts, "--batch-size", "64", "-c", *units)
+        run(CC[0], "--cpu", *opts, "-c", *units)
         expected = [p.with_suffix(".o").read_bytes() for p in units]
-        run(*CC, *opts, "--batch-size", "1", "-c", *units)
-        for p, obj in zip(units, expected):
-            assert obj and p.with_suffix(".o").read_bytes() == obj, (opts, p)
+        for size, inputs in (("1", units), ("64", list(reversed(units)))):
+            run(*CC, *opts, "--batch-size", size, "-c", *inputs)
+            for p, obj in zip(units, expected):
+                assert obj and p.with_suffix(".o").read_bytes() == obj, (opts, p)
+    # The ordered merge can encounter a duplicate after publishing many
+    # symbols. No speculative buckets can survive the restart.
     saved = units[-1].with_suffix(".o").read_bytes()
-    units[-1].write_text(prefix + "int last(void){return unknown_name;}")
-    error = run(*CC, "-c", units[-1], fails=True).stderr
-    assert "unknown variable" in error, error
-    assert units[-1].with_suffix(".o").read_bytes() == saved
-    print("ok   mixed local and exported functions, partial groups and fallback object layouts")
+    for end, message in (
+        ("int a12(void);", "conflicting function declarations"),
+        ("int a70(int n){return n;}", "duplicate function definition"),
+        ("static int last(int);", "expected a function body"),
+        ("int last(void){return unknown_name;}", "unknown variable"),
+        ("int first_error(void){return missing_first;}\n"
+         "int last(void){return missing_last;}", "unknown variable"),
+    ):
+        units[-1].write_text(prefix + end)
+        expected = run(CC[0], "--cpu", "-c", units[-1], fails=True).stderr
+        assert message in expected, expected
+        for inputs in ([units[-1]], [units[0], units[-1], units[4]]):
+            error = run(*CC, "-c", *inputs, fails=True).stderr
+            assert error == expected, (error, expected)
+            assert units[-1].with_suffix(".o").read_bytes() == saved
+    program = source("layout-main.c", prefix + """
+        int main(void) {
+            return a73(a94(2)) != 169 || a0(a54(0)) != 54 || a2(a5(3)) != 10;
+        }
+    """)
+    run(*CC, "-O1", program, "-o", "layout-main")
+    run("./layout-main")
+    print("ok   parallel symbol indexing, object layouts, partial groups and redeclarations")
 
 
 def batches():
@@ -260,6 +296,7 @@ int unit{i}(int x) {{ return shared(x) * 3; }} // EOF"""
     print("ok   unequal batches, buffer growth and reuse, dense symbols and byte-budget splits")
 
 
+@patch.dict(os.environ, CMETAL_CPU_JOBS="8")
 def cpu_file_workers():
     if MODE != "--cpu":
         return
@@ -268,7 +305,9 @@ def cpu_file_workers():
     # Include uneven slices and a dense file that forces a full retry.
     files = []
     for i in range(17):
-        padding = " " * (4096 + (i * 3209) % 12288)
+        # The largest file starts last in input order and first in the
+        # work queue. Keep it below the threshold for splitting a batch.
+        padding = " " * (70000 if i == 16 else 4096 + (i * 3209) % 12288)
         files.append(source(f"lane{i}.c", padding + f"""
 struct Pair {{ int lo, hi; }};
 static struct Pair p = {{ {i}, {i + 1} }};
@@ -291,12 +330,61 @@ int entry{i}(int x) {{ return helper(x) + {i}; }}
     # Parallel work must still diagnose the first bad input and leave
     # earlier output files untouched.
     files[3].write_text("int fail(void) { return missing; }")
-    files[-1].write_text("int later(void) { /*")
+    files[-1].write_text(" " * 70000 + "int later(void) { /*")
     error = run(*CC, *flags, *files, fails=True).stderr
     assert "lane3.c:" in error and "unknown variable" in error, error
     assert [obj.read_bytes() for obj in objects] == expected
     print("ok   CPU worker scratch, debug objects, retry, input order and error isolation")
     cpu_preprocessor_workers()
+    cpu_range_workers()
+
+
+def cpu_range_workers():
+    # A single large file can use several workers, including in a batch.
+    # Include imports, initializers, private names, cross-range calls and
+    # a file with no initializer jobs between files that have them.
+    large = source("ranges.c", " " * 131072 + """
+struct Pair { int a, b; };
+static struct Pair data = { 2, 3 };
+extern int other(int);
+int range0(int x) { return data.a + x; }
+""" + "".join(
+        f"static int value{i} = {i};\n"
+        f"int range{i}(int x) {{ return range{i - 1}(x) + value{i}; }}\n"
+        for i in range(1, 161)) +
+        "int total(void) { return other(range160(1)); }")
+    other = source("other.c", "int other(int x) { return x * 2; }")
+    small = source("small.c", "static int data = 5; int extra(void) { return data; }")
+    for args in ([large], [small, other, large], [large, other, small]):
+        for jobs in (1, 3, 32):
+            with patch.dict(os.environ, CMETAL_CPU_JOBS=str(jobs)):
+                report = run(*CC, "-g", "-O2", "--stats", "--repeat", "2", "-c", *args).stderr
+            actual = [p.with_suffix(".o").read_bytes() for p in args]
+            if jobs == 1:
+                assert "CPU worker slots" not in report, report
+                expected = actual
+            else:
+                assert f"{min(8, jobs)} CPU worker slots" in report, report
+                assert actual == expected, (args, jobs)
+    main = source("range-main.c", "int total(void); int extra(void);"
+                  "int main(void) { return total() != 25766 || extra() != 5; }")
+    run(*CLANG, main, "ranges.o", "other.o", "small.o", "-o", "ranges")
+    run("./ranges")
+    saved = large.with_suffix(".o").read_bytes()
+    for invalid in ("0", "-1", "2x", "4294967296"):
+        with patch.dict(os.environ, CMETAL_CPU_JOBS=invalid):
+            error = run(*CC, "-c", large, fails=True).stderr
+        assert "CMETAL_CPU_JOBS must be a positive integer" in error, error
+        assert large.with_suffix(".o").read_bytes() == saved
+    large.write_text(large.read_text() + "int bad(void) { return missing_range; }")
+    for jobs in (1, 8):
+        with patch.dict(os.environ, CMETAL_CPU_JOBS=str(jobs)):
+            error = run(*CC, "-c", large, other, fails=True).stderr
+        if jobs == 1:
+            assert "unknown variable" in error, error
+            first = error
+        assert error == first and large.with_suffix(".o").read_bytes() == saved
+    print("ok   CPU worker limits, parallel ranges, private storage, calls and diagnostics")
 
 
 def cpu_preprocessor_workers():
@@ -605,6 +693,43 @@ int main(void){
     print("ok   expanded batches reuse object storage and publish only on complete success")
 
 
+def worker_header_probes(directory, job):
+    # The input and flags remain unchanged. The filesystem changes both
+    # an existence-only probe and the first match on an include path.
+    source(directory / "probe.c", """#include <choice.h>
+#if __has_include(<optional.h>)
+int answer(void){return VALUE+1;}
+#else
+int answer(void){return VALUE;}
+#endif
+""")
+    args = ["-c", "-MMD", "-Ifirst", "-Isecond", "probe.c"]
+    obj = directory / "probe.o"
+    dep = directory / "probe.d"
+
+    def build(choice, present):
+        job(args)
+        deps = dep.read_text()
+        assert f"{choice}/choice.h" in deps and deps.count("choice.h") == 1, deps
+        assert ("first/optional.h" in deps) == present, deps
+        return obj.read_bytes(), deps
+
+    absent = build("second", False)
+    flag = source(directory / "first/optional.h", "#error only tested for existence\n")
+    enabled = build("second", True)
+    assert enabled[0] != absent[0]
+    shadow = source(directory / "first/choice.h", "#define VALUE 7\n")
+    preferred = build("first", True)
+    assert preferred[0] != enabled[0]
+    shadow.write_text("#error bad shadow\n")
+    assert "bad shadow" in job(args, True)["stderr"]
+    assert (obj.read_bytes(), dep.read_text()) == preferred
+    shadow.unlink()
+    assert build("second", True) == enabled
+    flag.unlink()
+    assert build("second", False) == absent
+
+
 def compiler_worker():
     directory = Path("worker 雪")
     directory.mkdir()
@@ -753,5 +878,6 @@ int main(void){printf("%d\n",add(1));return 0;}
         header.unlink()
         job([*args, "-o", "worker-exec"])
         assert run(directory / "worker-exec").stdout == "42\n"
+        worker_header_probes(directory, job)
         assert "usage:" in send(["--help"])["stdout"]
     print("ok   resident compiler reuse, fresh headers and macros, isolated diagnostics and recovery after errors")

@@ -91,10 +91,31 @@ ENTRY void lexChunks(DEV File *files ARG(0), DEV uint *owners ARG(1),
     lexChunk(files[owners[i]], s, c, t, i, nullptr);
 }
 
+// A whole threadgroup cooperates on one file. The CPU tests call the
+// shared entry points with just the file index.
+#ifdef __METAL_VERSION__
+#define FILE_GRID uint i [[threadgroup_position_in_grid]], uint lane [[thread_position_in_threadgroup]], \
+                  uint width [[threads_per_threadgroup]]
+#else
+#define FILE_GRID uint i
+#endif
+
 ENTRY void layoutTypes(DEV File *files ARG(0), DEV uchar *s ARG(1), DEV Token *t ARG(2),
-                       DEV Records *records ARG(3), DEV Chunk *c ARG(4), uint i GRID) {
+                       DEV Records *records ARG(3), DEV Chunk *c ARG(4), FILE_GRID) {
     DEV File &f = files[i];
-    layoutRecords(&f.unit, records + i, s + f.textBase, t + f.base.source, c + f.base.chunk);
+    DEV Chunk *chunks = c + f.base.chunk;
+    bool plain = false;
+#ifdef __METAL_VERSION__
+    // For ordinary tokens the two declaration walks only inspect flags.
+    // Check those in parallel, but always reset the per-file type tables.
+    if (!f.unit.diag.error) {
+        uint flags = 0;
+        for (uint b = lane; b < chunksFor(f.unit.size); b += width) flags |= chunks[b].flags;
+        plain = metal::simd_all(!(flags & (HasTypes | HasStorage | HasWide | HasPack | HasTypeQueries)));
+    }
+    if (lane) return;
+#endif
+    layoutRecords(&f.unit, records + i, s + f.textBase, t + f.base.source, chunks, plain);
 }
 
 // Resolve integer specifiers and link candidate typedefs and enumerators. Function
@@ -133,13 +154,24 @@ inline DEV Scratch *parserScratch(DEV Scratch *pool, uint i) {
 ENTRY void indexFunctions(DEV File *files ARG(0), DEV uchar *s ARG(1), DEV Chunk *c ARG(2),
                           DEV Token *t ARG(3), DEV Symbol *fn ARG(4), DEV uint *h ARG(5),
                           DEV HeaderGroup *d ARG(6), DEV Records *records ARG(7), DEV Scratch *a ARG(8),
-                          DEV Initial *initials ARG(9), DEV Op *ir ARG(10), DEV uint *code ARG(11), uint i GRID) {
+                          DEV Initial *initials ARG(9), DEV Op *ir ARG(10), DEV uint *code ARG(11), FILE_GRID) {
     DEV File &f = files[i];
     Offsets b = f.base;
-    declarations(&f.unit, s + f.textBase, c + b.chunk, t + b.source,
-                 fn + b.symbol, h + b.table, d + b.chunk, records + i,
-                 parserScratch(a, i), initials + b.source, f.sections, ir + b.ir,
-                 extraHeaders(f, records + i, code));
+    bool indexed = false;
+#ifdef __METAL_VERSION__
+    if (f.unit.diag.error) return;
+    if (chunksFor(f.unit.size) >= 128 && !f.unit.debugBudget)
+        indexed = indexRoutines(&f.unit, s + f.textBase, t + b.source, c + b.chunk, d + b.chunk,
+                                extraHeaders(f, records + i, code), fn + b.symbol, h + b.table,
+                                ir + b.ir, lane, width);
+    if (lane) return;
+#endif
+    if (!indexed) {
+        declarations(&f.unit, s + f.textBase, c + b.chunk, t + b.source,
+                     fn + b.symbol, h + b.table, d + b.chunk, records + i,
+                     parserScratch(a, i), initials + b.source, f.sections, ir + b.ir,
+                     extraHeaders(f, records + i, code));
+    }
     uint n = f.unit.size;
     if (!f.unit.diag.error && (f.unit.irCapacity > irBound(f.unit.tokens, functionLimit(n))
             || f.unit.codeCapacity > codeBound(f.unit.tokens, functionLimit(n))
@@ -177,10 +209,10 @@ struct WorkRange {
 };
 inline WorkRange workRange(DEV WorkGrid &grid, DEV const File *files, DEV const uint *jobs, uint lane) {
 #ifndef __METAL_VERSION__
-    // The reference visits every symbol in declaration order, with
-    // one invocation per file and no reliance on the GPU job lists.
-    (void)grid;
     (void)jobs;
+    // Parallel workers can have a private half-open range of tickets.
+    // The reference visits each file in order without a GPU job list.
+    if (grid.limit) return {grid.base, grid.limit, 1, true};
     const Unit &unit = files[lane].unit;
     return {ticket(lane, 0), ticket(lane, unit.diag.error ? 0 : unit.symbols), 1, true};
 #else
@@ -311,10 +343,25 @@ ENTRY void initializeObjects(DEV File *files ARG(0), DEV uint *jobs ARG(1),
 
 ENTRY void markDefinitions(DEV File *files ARG(0), DEV Symbol *fn ARG(1), DEV Body *bodies ARG(2),
                            DEV Initial *initials ARG(3), DEV uint *code ARG(4), DEV uint *out ARG(5),
-                           DEV Op *ir ARG(6), DEV LineRow *trace ARG(7), uint i GRID) {
+                           DEV Op *ir ARG(6), DEV LineRow *trace ARG(7), FILE_GRID) {
     DEV File &f = files[i];
     if (f.unit.diag.error) return;
     Offsets b = f.base;
+#ifdef __METAL_VERSION__
+    // Without pruning there is no graph walk. Each symbol is independent.
+    // On error let the ordered pass choose the first diagnostic, including ties.
+    if (!f.optimize || !f.unit.localCount) {
+        bool ok = true;
+        for (uint id = lane; id < f.unit.symbols; id += width) {
+            DEV Body &body = bodies[b.symbol + id];
+            ok &= !body.diag.error;
+            body.used = definedHere(fn[b.symbol + id]);
+        }
+        if (metal::simd_all(ok)) return;
+    }
+    metal::simdgroup_barrier(metal::mem_flags::mem_device);
+    if (lane) return;
+#endif
     reachDefinitions(f.unit, fn + b.symbol, bodies + b.symbol, initials + b.source, code + b.code,
                      out + b.object, ir + b.ir, f.unit.debugBudget ? trace + b.source : nullptr,
                      f.optimize != 0);
@@ -354,22 +401,19 @@ ENTRY void mapDebugLines(DEV File *files ARG(0), DEV uint *jobs ARG(1),
 ENTRY void layoutObject(DEV File *files ARG(0), DEV Symbol *fn ARG(1), DEV Body *bodies ARG(2),
                         DEV Token *t ARG(3), DEV Reloc *r ARG(4), DEV uint *out ARG(5),
                         DEV Initial *initials ARG(6), DEV uchar *names ARG(7),
-                        DEV const uchar *s ARG(8), DEV const Op *ir ARG(9), uint i GRID) {
-#ifdef __METAL_VERSION__
-    if (files[0].layoutLanes > 1) {
-        DEV File &first = files[0];
-        if (first.unit.diag.error) return;
-        Offsets b = first.base;
-        if (layoutRoutines(first, fn + b.symbol, bodies + b.symbol, t + b.source, out + b.object, names, i)
-            || i) return;
-    }
-#endif
+                        DEV const uchar *s ARG(8), DEV const Op *ir ARG(9), FILE_GRID) {
     DEV File &f = files[i];
     if (f.unit.diag.error) return;
     Offsets b = f.base;
+#ifdef __METAL_VERSION__
+    if (layoutRoutines(f, fn + b.symbol, bodies + b.symbol, t + b.source, out + b.object,
+                       names, lane, width) || lane) return;
+#endif
     layout(&f.unit, fn + b.symbol, bodies + b.symbol, t + b.source, r + b.source, out + b.object,
            initials + b.source, f.sections, f.debug, f.sources, names, s + f.textBase, ir + b.ir);
 }
+
+#undef FILE_GRID
 
 ENTRY void packObject(DEV File *files ARG(0), DEV uint *jobs ARG(1),
                       DEV uchar *s ARG(2), DEV Token *t ARG(3), DEV Symbol *fn ARG(4),

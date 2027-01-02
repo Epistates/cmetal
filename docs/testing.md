@@ -28,7 +28,7 @@ Start with `make test`. On a Mac with a visible GPU, follow with `make test-meta
 | `make test-boot` or `make test-boot-metal` | Links ELF64 images, verifies DWARF, boots C programs with one, two and four virtual CPUs and optionally decompresses data with zlib |
 | `make test-metal-host` | Runs the Foundation checks, builds the sample with the CPU compiler and runs the scan if a GPU is available |
 | `make test-metal-host-metal` | Requires the GPU for both C compilation and execution of the sample’s compute kernels |
-| `make test-scan` | Checks preprocessing offsets and diagnostics, all fifteen lexer states and every chunk prefix through 16 MiB |
+| `make test-scan` | Checks preprocessing offsets and diagnostics, all 65,536 adjacent byte pairs at five offsets, all fifteen lexer states and every chunk prefix through 16 MiB |
 | `make test-numeric` | Compares integer-based floating-point folding with native binary16, binary32 and binary64 operations |
 | `make test-offline` | Uses the Metal translator to compile every [compute pipeline](../tests/pipelines.mtlp-json) for `applegpu_g16g` with a macOS 15 target |
 | `make test-metal-archive` | Builds a device-specific archive and requires all Metal pipelines in the verification suite to load from it |
@@ -48,15 +48,21 @@ python3 tests/bench.py --stats --files 64 --headers
 
 For a timing run, pass `--repeat 7 --profile -c`. Each batch runs seven times before the driver writes its final objects. Preprocessing reports root and header counts, rounds and elapsed time separately. The compilation line reports batch totals, compiler wall time, new or enlarged compiler buffers, retained buffer capacity and, on Metal, whole-command GPU time. The allocation count excludes allocations made during preprocessing and ordinary host bookkeeping. When a preprocessing buffer becomes a compiler buffer, its capacity counts toward the compiler total. The driver verifies and stages the final Mach-O bytes directly from the compiler’s object buffer.
 
-For CPU batches the `CPU worker slots` field appears above one slot. It reports the [concurrency limit](architecture.md#scheduling-files-on-the-cpu) for compilation or the highest limit across preprocessing rounds. The system decides how many workers run at once. The [batch tests](../tests/compiler_cases/batches.py) compare debug objects against single-file compilations, reverse the input order, exercise shared headers and expansion growth, force a symbol capacity retry and check that errors leave existing output files untouched.
+For CPU batches the `CPU worker slots` field appears above one slot. It reports the [concurrency limit](architecture.md#scheduling-files-on-the-cpu) for compilation or the highest limit across preprocessing rounds. The system decides how many workers run at once. The [batch tests](../tests/compiler_cases/batches.py) compare debug objects against single-file compilations, reverse the input order, exercise shared headers and expansion growth, force a symbol capacity retry and check that errors leave existing output files untouched. The range tests compare one, three and eight slots, mix files with and without initializers, and call through 161 functions across range boundaries.
 
 The same tests place densely packed prototypes at all 128 byte offsets within a chunk. A sparse file exercises the ordered fallback. Conflicting declarations and duplicate definitions must retain their diagnostics and leave earlier objects intact. In Metal verification the CPU implementation independently parses the additional headers in source order.
 
 The layout tests compile the same sources individually and in a batch at `-O0`, `-O2` and `-O1 -g`. They compare the complete objects for 31 through 33, 63 through 65, 257 and 1,025 functions. Cases mix local and exported symbols and vary name lengths. A call, function name literal, data object or weak symbol at the end checks that a late exception still follows the ordinary layout.
 
+The [differential test](../tests/compiler_cases/batches.py) links CMetal's objects at each optimization level to a common Clang harness. It compares 33,858 function results per level with a program compiled entirely by Clang, along with side effects and an eight argument call. It also checks that a repeated build at the default level produces exactly the same object as explicit `-O1`.
+
+The [optimization tests](../tests/compiler_cases/optimization.py) compare [function reports](guide.md#inspect-function-output) against aggregate work counts, saved object bytes and per-file CPU results. They check direct branch offsets and targets against the Mach-O relocation table, including renamed symbols and a complex multiplication helper. They cover all three optimization levels, a Unicode path containing quotes, preprocessing, worker reuse, and a failure in a later batch. The [Swift SDK test](../tests/sdk/swift/CompilerTests.swift) checks that in-memory compilation returns one complete JSON object even with repeated passes.
+
+The [worker tests](../tests/compiler_cases/batches.py) change a file while preserving its timestamp and size. They also add and remove an optional header checked only with `__has_include` and introduce an earlier match for a real include. The object and dependency file must reflect the current search and stay intact if the new header has an error.
+
 ## Comparing the backends
 
-Run `make bench-compare` on a Mac with a Metal device. Xcode's `testCompareBackends` calls this target too, so both backends use the optimized `build/cmetal` even with a Debug test scheme. To measure just one workload after building, run the script directly.
+Run `make bench-compare` on a Mac with a Metal device. Xcode's `testCompareBackends` calls this target too, so both backends use the optimized `build/cmetal` even with a Debug test scheme. The XCTest launcher uses the selected Xcode SDK for Python and Make so Swift subprocesses see the same toolchain. To measure just one workload after building, run the script directly.
 
 ```sh
 python3 -B tests/bench.py --compare --files 64 --runs 11

@@ -1,3 +1,4 @@
+import json
 import re
 import random
 from pathlib import Path
@@ -74,6 +75,91 @@ int main(void) {
         run(*CLANG, "reach.o", "-o", "reach")
         assert run("./reach").stdout == expected
     print("ok   unreachable imports and literals, switch and goto entry, joins and short-circuit results")
+
+
+def function_facts():
+    # Compare JSON across backends, different group sizes, preprocessing
+    # and warm repetitions. A discarded body has no retained counters.
+    a = source('facts "雪".c', """#define K 3
+static int plus(int x) { return x + K; }
+static int unused(void) { return 87; }
+int sum(int);
+int sum(int x) { return plus(x); }
+int folded(void) { int a=1, b=42+12, c=a+2*b+(b-2)/2; return c<150 ? c : 99; }
+""")
+    b = source("facts-other.c", """int sum(int);
+int forwarded(int x) { return sum(x); }
+inline int local_only(int x) { return x - 1; }
+""")
+    c = source("facts-empty.c", "int count = 3;")
+    files = [a, b, c]
+    for level in (0, 1, 2):
+        flags = [f"-O{level}", "-c", *files]
+        baseline = run(*CC, *flags)
+        assert not baseline.stdout
+        objects = [p.with_suffix(".o").read_bytes() for p in files]
+        result = run(*CC, "--facts", "--stats", "--repeat", "2", "--batch-size", "64", "-MMD", *flags)
+        assert [p.with_suffix(".o").read_bytes() for p in files] == objects
+        assert a.with_suffix(".d").is_file()
+        assert result.stdout == run(CC[0], "--cpu", "--facts", "--batch-size", "1", *flags).stdout
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        assert [r["input"] for r in rows] == list(map(str, files))
+        assert all(r["cmetal_facts"] == 1 and r["opt"] == level for r in rows)
+        assert rows[2]["functions"] == []
+        first = {v["name"]: v for v in rows[0]["functions"]}
+        assert list(first) == ["plus", "unused", "sum", "folded"], first
+        assert first["sum"]["status"] == "emitted"
+        assert first["unused"]["status"] == ("discarded" if level else "emitted"), first
+        assert (first["folded"]["constant_folds"] > 0) == (level == 2), first
+        assert rows[0]["inlined_calls"] == int(level > 0), rows
+        targets = [branch["target"] for branch in first["sum"]["direct_branches"]]
+        assert targets == ([] if level else ["_plus"]), targets
+        forward, local = rows[1]["functions"]
+        assert forward["name"] == "forwarded" and forward["tail_calls"] == int(level > 0), forward
+        branch, = forward["direct_branches"]
+        assert branch["target"] == "_sum" and branch["defined_here"] is False, branch
+        assert branch["op"] == ("b" if level else "bl"), branch
+        assert local == {"name": "local_only", "status": "inline_only"}, local
+        emitted = [v for r in rows for v in r["functions"] if v["status"] == "emitted"]
+        assert all(v["code_bytes"] > 0 and not v["code_bytes"] % 4 for v in emitted)
+        assert f'{sum(v["code_bytes"] for v in emitted)} code bytes' in result.stderr, result.stderr
+
+    # Compare against the actual Mach-O relocation table. Use different
+    # source and linker names and include a call with no fixed target.
+    callee = source("facts-calls.c", """
+int original(int) __asm__("_renamed");
+int original(int x) { return x * 3; }
+int imported(int) __asm__("_remote");
+int call_both(int x) { return imported(original(x)); }
+int indirect(int (*callback)(int), int x) { return callback(x); }
+double _Complex product(double _Complex a, double _Complex b) { return a * b; }
+""")
+    facts = json.loads(run(*CC, "--facts", "-g", "-O2", "-c", callee).stdout)
+    original, both, indirect, product = facts["functions"]
+    assert original["name"] == "original" and original["symbol"] == "_renamed", original
+    assert [r["defined_here"] for r in both["direct_branches"]] == [True, False], both
+    assert indirect["calls"] == 1 and not indirect["direct_branches"], indirect
+    assert product["direct_branches"][0]["target"] == "___muldc3", product
+    relocs = run("otool", "-rv", "facts-calls.o").stdout
+    actual = [(int(a, 16), b) for a, b in re.findall(r"(?m)^([0-9a-fA-F]+) .*\bBR26\s+False\s+(\S+)", relocs)]
+    reported = []
+    base = 0
+    for f in facts["functions"]:
+        for branch in f["direct_branches"]:
+            assert 0 <= branch["offset"] < f["code_bytes"] and not branch["offset"] % 4
+            reported.append((base + branch["offset"], branch["target"]))
+        base += f["code_bytes"]
+    assert reported == list(reversed(actual)), (reported, relocs)
+
+    for flags in (["-E"], ["-M"], ["-MMD", "-MF", "-", "-c"]):
+        bad = run(*CC, "--facts", *flags, b, fails=True)
+        assert not bad.stdout and "--facts" in bad.stderr
+    # No partial report if a later input fails in a separate batch.
+    c.write_text("int broken(void) { return nope; }")
+    error = run(*CC, "--facts", "--batch-size", "1", "-c", *files, fails=True)
+    assert not error.stdout and "unknown variable" in error.stderr, error
+    assert [p.with_suffix(".o").read_bytes() for p in files] == objects
+    print("ok   deterministic function facts, optimization counts and failure isolation")
 
 
 def value_optimization():

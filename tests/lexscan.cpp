@@ -134,7 +134,53 @@ static uint check(const std::string &input, uint version = 199901) {
     return uint(blocks.size()) * States;
 }
 
+// SwiftMetal's adjacent-byte test adapted to the C scanner. Pairs can
+// start a comment, change a number or consume the first byte of the
+// following vector. Compare the cached stream with the scalar automaton.
+static void checkPairs() {
+    for (uint boundary : {8u, 16u, 32u, 64u, uint(ChunkSize)}) {
+        std::string text(ChunkSize * 2, ' ');
+        // Exercise pairs inside a single vector, both incoming word
+        // states and transitions between scalar and vector processing.
+        if (boundary == 32) text.replace(0, boundary - 1, boundary - 1, 'a');
+        if (boundary == 64) text.replace(0, boundary - 1, boundary - 1, '1');
+        text.replace(boundary + 1, 10, boundary == 16 ? "8'4e+3{};\n" : "81x y2{};\n");
+        auto *bytes = reinterpret_cast<const uchar *>(text.c_str());
+        for (uint pair = 0; pair < 65536; ++pair) {
+            text[boundary - 1] = char(pair >> 8);
+            text[boundary] = char(pair);
+            Unit unit = {};
+            unit.size = uint(text.size());
+            unit.version = C23;
+            Chunk chunks[2] = {};
+            SavedKinds saved[2] = {};
+            serialPrefix(&unit, bytes, chunks, saved);
+            LexCursor pos = {Plain, 0, 0};
+            for (uint i = 0; i < 2; ++i) {
+                const Chunk &chunk = chunks[i];
+                require(equal({chunk.state, chunk.first, chunk.depth}, pos), "pair prefix", pair, i);
+                for (uint j = 0; j < ChunkSize; ++j) {
+                    uint at = i * ChunkSize + j;
+                    uint k = step(pos.state, bytes + at, unit.size - at, unit.version);
+                    require(k == saved[i].kinds[j], "pair token", pair, at);
+                    pos.count += k != 0;
+                    pos.depth += int(k == '{') - int(k == '}');
+                }
+                require(!saved[i].guard && pos.count == chunk.first + chunk.count,
+                        "pair count", pair, i);
+            }
+            Unit expected = {};
+            expected.size = unit.size;
+            finishPrefix(&expected, pos);
+            require(unit.tokens == expected.tokens && unit.diag.error == expected.diag.error &&
+                    unit.diag.pos == expected.diag.pos, "pair result", pair, boundary);
+        }
+    }
+    std::puts("ok   65,536 adjacent byte pairs at five offsets within and across vectors and chunks");
+}
+
 int main() {
+    checkPairs();
     constexpr uint blockBytes = ChunksPerBlock * ChunkSize;
     std::mt19937 rng(8929);
     std::string alphabet = "az._19e+-{}[]/**/'\"\\\\\n\t#<>=>><=;\r";

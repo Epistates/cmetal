@@ -6,6 +6,7 @@ METAL_SDK ?= $(shell xcrun --sdk macosx --show-sdk-path)
 METALFLAGS = -std=metal3.0 -mmacosx-version-min=13.0 -isysroot "$(METAL_SDK)" -fmodules-cache-path=build/ModuleCache -Wall
 METAL_TOOL = /bin/sh "$(CURDIR)/scripts/metal-tool.sh"
 HEADERS = $(wildcard src/*.h)
+SHADER_DEPS = build/compiler.metallib.d
 CLI_ASSETS = tests/pipelines.mtlp-json scripts/metal-tool.sh
 COMPILER_FLAGS = -framework Metal -framework Foundation -Wl,-sectcreate,__TEXT,__metallib,build/compiler.metallib
 CLI_FLAGS = $(COMPILER_FLAGS) -Wl,-sectcreate,__TEXT,__mcpipelines,tests/pipelines.mtlp-json \
@@ -45,8 +46,13 @@ metal-archive: build/cmetal
 test-metal-archive: metal-archive
 	CMETAL_BINARY_ARCHIVE="$(CURDIR)/build/device.metallib" python3 tests/test.py --verify
 
-build/compiler.metallib: src/compiler.metal $(HEADERS) scripts/metal-tool.sh Makefile | build
-	$(METAL_TOOL) metal $(METALFLAGS) $< -o $@
+# Keep older builds conservative until Metal has recorded its includes.
+# Host-only changes should leave the device library and its archive alone.
+build/compiler.metallib: src/compiler.metal $(if $(wildcard $(SHADER_DEPS)),,$(HEADERS)) scripts/metal-tool.sh Makefile | build
+	$(METAL_TOOL) metal $(METALFLAGS) -MMD -MP -MT $@ -MF $(SHADER_DEPS).tmp $< -o $@
+	mv $(SHADER_DEPS).tmp $(SHADER_DEPS)
+
+-include $(SHADER_DEPS)
 
 build/cmetal: src/main.mm build/compiler.metallib $(CLI_ASSETS) $(HEADERS) Makefile
 	$(CXX) $(CXXFLAGS) $< $(CLI_FLAGS) -o $@

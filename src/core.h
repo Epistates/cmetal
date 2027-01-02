@@ -128,7 +128,7 @@ struct Offsets {
 struct File {
     Unit unit;
     Offsets base;
-    uint textBase, blockCount, layoutLanes;
+    uint textBase, blockCount;
     uint optimize, inlineLeaves, jumpTables, siblingCalls;
     CustomSection sections[MaxCustomSections];
     SourceIndex sources;

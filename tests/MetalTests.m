@@ -5,50 +5,45 @@
 @end
 
 @implementation MetalTests
-- (void)runScript:(NSString *)name arguments:(NSArray<NSString *> *)arguments {
+// Run Python, its children and the SDK tests with the SDK selected by
+// Xcode. The system Python shim can inject a different Command Line Tools SDK.
+- (void)runTool:(NSString *)tool arguments:(NSArray<NSString *> *)arguments {
     NSString *tests = [@(__FILE__) stringByDeletingLastPathComponent];
-    NSString *products = [NSBundle bundleForClass:self.class].bundlePath.stringByDeletingLastPathComponent;
     NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
-    env[@"CMETAL"] = [products stringByAppendingPathComponent:@"cmetal"];
+    if ([tool isEqualToString:@"make"]) {
+        // Make uses the optimized CLI. Its SDK tests run a separate XCTest process.
+        [env removeObjectsForKeys:@[@"XCTestConfigurationFilePath", @"XCTestBundlePath",
+                                   @"XCTestSessionIdentifier", @"CMETAL"]];
+    } else {
+        NSString *products = [NSBundle bundleForClass:self.class].bundlePath.stringByDeletingLastPathComponent;
+        env[@"CMETAL"] = [products stringByAppendingPathComponent:@"cmetal"];
+    }
     NSTask *task = [NSTask new];
-    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/python3"];
-    task.arguments = [@[[tests stringByAppendingPathComponent:name]] arrayByAddingObjectsFromArray:arguments];
+    task.currentDirectoryURL = [NSURL fileURLWithPath:tests.stringByDeletingLastPathComponent isDirectory:YES];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/xcrun"];
+    task.arguments = [@[@"--sdk", @"macosx", tool] arrayByAddingObjectsFromArray:arguments];
     task.environment = env;
     NSError *error = nil;
     if (![task launchAndReturnError:&error]) {
-        XCTFail(@"Could not run %@: %@", name, error);
+        XCTFail(@"Could not run %@ %@: %@", tool, arguments, error);
         return;
     }
     [task waitUntilExit];
-    XCTAssertEqual(task.terminationStatus, 0, @"%@ failed", name);
+    XCTAssertEqual(task.terminationStatus, 0, @"%@ %@ failed", tool, arguments);
+}
+
+- (void)runScript:(NSString *)name arguments:(NSArray<NSString *> *)arguments {
+    NSArray *script = @[@"-B", [@"tests" stringByAppendingPathComponent:name]];
+    [self runTool:@"python3" arguments:[script arrayByAddingObjectsFromArray:arguments]];
 }
 
 - (void)testQuickStart {
     [self runScript:@"quick_start.py" arguments:@[]];
 }
 
-- (void)runMake:(NSArray<NSString *> *)arguments {
-    NSString *tests = [@(__FILE__) stringByDeletingLastPathComponent];
-    NSTask *task = [NSTask new];
-    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/make"];
-    task.currentDirectoryURL = [NSURL fileURLWithPath:tests.stringByDeletingLastPathComponent isDirectory:YES];
-    task.arguments = arguments;
-    NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
-    // The Swift checks use a separate XCTest process and test bundle.
-    [env removeObjectsForKeys:@[@"XCTestConfigurationFilePath", @"XCTestBundlePath", @"XCTestSessionIdentifier", @"CMETAL"]];
-    task.environment = env;
-    NSError *error = nil;
-    if (![task launchAndReturnError:&error]) {
-        XCTFail(@"Could not run make %@: %@", arguments, error);
-        return;
-    }
-    [task waitUntilExit];
-    XCTAssertEqual(task.terminationStatus, 0, @"make %@ failed", arguments);
-}
-
 - (void)testSDK {
     // The archive setting comes from the active scheme, just like the CLI tests.
-    [self runMake:@[@"test-sdk", @"sdk-stats", @"CMETAL_MODE=--verify"]];
+    [self runTool:@"make" arguments:@[@"test-sdk", @"sdk-stats", @"CMETAL_MODE=--verify"]];
 }
 
 - (void)testWorkCounts {
@@ -63,7 +58,7 @@
 - (void)testCompareBackends {
     // Debug schemes leave the CPU compiler unoptimized. Time the same
     // optimized CLI on both backends, independent of Xcode configuration.
-    [self runMake:@[@"bench-compare"]];
+    [self runTool:@"make" arguments:@[@"bench-compare"]];
 }
 
 - (BOOL)hasInputs:(NSDictionary<NSString *, NSString *> *)inputs {

@@ -60,6 +60,8 @@ do {
 }
 ```
 
+Pass [`--facts`](guide.md#inspect-function-output) to get the per-source JSON report in `standardOutput` or `cmetal_result_stdout`. In-memory compilation still returns the Mach-O object separately. A CPU session reads [`CMETAL_CPU_JOBS`](guide.md#compile-several-files-together) when the session is created.
+
 A failed request throws `CompilerError.failed` with a complete `Compilation`. Inspect `standardOutput` and `standardError` as bytes to preserve non-UTF-8 data. The `diagnostics` convenience property decodes stderr as UTF-8. Swift checks for embedded NULs in C strings and reports invalid arguments before passing them to C. The result data belongs to Swift and stays valid after the next request or session destruction.
 
 ## C

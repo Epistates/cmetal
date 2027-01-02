@@ -61,6 +61,7 @@ inline void usage(FILE *out) {
               "  --verify    run Metal and CPU passes and compare their output\n"
               "  --profile   report timing and compilation counts to stderr\n"
               "  --stats     report compilation counts without timings\n"
+              "  --facts     write one JSON line per source with function sizes and optimizations to stdout\n"
               "  --no-share-headers  preprocess opening headers independently in each input\n"
               "  --no-guard-cache    rescan include guards on every visit\n"
               "  --batch-size N  up to N files per batch (default 64, maximum 256, files over 1 MiB run alone)\n"
@@ -84,7 +85,7 @@ struct MemoryInput {
 };
 
 inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependencies &deps,
-                    std::vector<fs::path> &objects, std::string &preprocessed, FILE *err,
+                    std::vector<fs::path> &objects, std::string &text, FILE *err,
                     bool *collectObjects = nullptr, MemoryInput *memory = nullptr) {
     const auto &inputs = opts.inputs;
     Compiler &compiler = session.compiler, &reference = session.reference;
@@ -181,6 +182,12 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
                                     return false;
                                 }
                                 if (j + 1 != opts.repeat) continue;
+                                if (opts.facts) {
+                                    auto row = compiler.functionFacts(uint(k - base), inputs[slot], code[k].text);
+                                    if (opts.verify && row != reference.functionFacts(0, inputs[slot], code[k].text))
+                                        throw VerificationFailure("Metal/CPU facts mismatch for " + inputs[slot].string());
+                                    text += row;
+                                }
                                 if (collectObjects && *collectObjects) {
                                     auto name = objects[slot].string();
                                     if (compiler.appendMember(name, product, opts.mergeObjects())) {
@@ -206,7 +213,7 @@ inline bool compile(Options &opts, Session &session, BuildFiles &files, Dependen
                         store.report(err, prepared[rootIndex[code.size()]].diag);
                         return false;
                     }
-                    if (opts.preprocessOnly && j + 1 == opts.repeat) preprocessed = code[0].text;
+                    if (opts.preprocessOnly && j + 1 == opts.repeat) text = code[0].text;
                 }
             }
             for (size_t id = firstHeader; id < store.files.size(); ++id)
@@ -271,14 +278,14 @@ inline int execute(Options &opts, Session *resident, FILE *out, FILE *err) {
     }
 
     Dependencies deps(opts);
-    std::string preprocessed;
+    std::string text;
     if (!opts.inputs.empty()) {
         std::unique_ptr<Session> local;
         if (!resident) {
             local = std::make_unique<Session>(opts.cpu, opts.verify);
             resident = local.get();
         }
-        if (!compile(opts, *resident, files, deps, objects, preprocessed, err, &collectObjects)) return 1;
+        if (!compile(opts, *resident, files, deps, objects, text, err, &collectObjects)) return 1;
         if (collectObjects && opts.mergeObjects()) {
             std::string_view image = resident->compiler.buildRelocatable();
             if (opts.verify && image != resident->reference.buildRelocatable())
@@ -313,8 +320,8 @@ inline int execute(Options &opts, Session *resident, FILE *out, FILE *err) {
     }
     auto rules = deps.stage(files, names);
     if (opts.preprocessOnly) {
-        if (output.empty()) writeText(out, preprocessed);
-        else writeOutput(output, preprocessed);
+        if (output.empty()) writeText(out, text);
+        else writeOutput(output, text);
     }
     if (opts.nativeTool() && !collectObjects) {
         size_t index = 0;
@@ -326,6 +333,7 @@ inline int execute(Options &opts, Session *resident, FILE *out, FILE *err) {
             if (status) return status;
         }
     }
+    if (opts.facts) writeText(out, text);
     if (!rules.empty()) writeText(out, rules);
     files.publish();
     return 0;

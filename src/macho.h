@@ -445,9 +445,9 @@ inline void finishLayout(DEV Unit *unit, Unit u, DEV const CustomSection *sectio
 // sums. Check the entire file before writing any offsets so the general
 // path can still issue diagnostics and handle all other object shapes.
 inline bool layoutRoutines(DEV File &file, DEV const Symbol *fs, DEV Body *bodies,
-                           DEV const Token *ts, DEV uint *out, DEV const uchar *names, uint lane) {
+                           DEV const Token *ts, DEV uint *out, DEV const uchar *names,
+                           uint lane, uint width) {
     Unit u = file.unit;
-    uint width = file.layoutLanes;
     if (u.symbols < width || u.symbols != u.definitions || u.objects || u.debugBudget ||
         u.subsections || u.customCount || u.runtimeHelpers) return false;
     bool ok = true;

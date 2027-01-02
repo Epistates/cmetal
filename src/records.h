@@ -1243,14 +1243,14 @@ inline void prepareDeclarations(DEV Unit *u, DEV const uchar *src, DEV Token *ts
 // Ordinary chunks need no second scan. A definition can consume tokens
 // in later chunks, including field types already bound by defineRecord.
 inline void layoutRecords(DEV Unit *u, DEV Records *r, DEV const uchar *src, DEV Token *ts,
-                          DEV Chunk *chunks) {
+                          DEV Chunk *chunks, bool plain) {
     r->gnu = u->gnu;
     r->version = u->version;
     r->plainChar = u->plainChar;
     r->abstractRows = r->typeQueries = 0;
     for (uint j = 0; j < RowType; ++j) r->vectors[0][j] = r->vectors[1][j] = 0;
     r->aliasCount = r->tagCount = r->fieldCount = r->enumCount = r->callbackCount = r->rowCount = 0;
-    if (u->diag.error) return;
+    if (plain || u->diag.error) return;
     prepareDeclarations(u, src, ts, chunks);
     if (u->diag.error) return;
     uint skip = 0;

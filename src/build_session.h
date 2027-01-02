@@ -168,7 +168,7 @@ struct Request {
     }
     bool independentObject() const {
         const auto &o = options;
-        return o.objectsOnly() && !o.skipCompile() && !o.help && !o.profile && !o.stats &&
+        return o.objectsOnly() && !o.skipCompile() && !o.help && !o.profile && !o.stats && !o.facts &&
                o.repeat == 1 && o.batchSize > 1 && o.inputs.size() == 1 && o.lists.empty() &&
                o.outdir.empty() && o.deps.file != "-";
     }

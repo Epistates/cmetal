@@ -3,6 +3,10 @@
 #include "floating.h"
 #ifndef __METAL_VERSION__
 #include <cstring>
+#if defined(__aarch64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#include <arm_neon.h>
+#include <array>
+#endif
 #endif
 
 namespace mc {
@@ -249,6 +253,84 @@ inline void prefix(DEV Unit *u, DEV Chunk *chunks, DEV LexBlock *blocks, uint n)
 }
 
 #ifndef __METAL_VERSION__
+#if defined(__aarch64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+// Encode only the unambiguous subset of C. The escape value zero also
+// catches non-ASCII input outside the lookup table. Ambiguous pairs and
+// nontrivial incoming states use the ordinary automaton for the vector.
+inline uint cachedTransition(const Unit *u, const uchar *src, uint begin, uint end,
+                             uint state, uchar *kinds) {
+    using V = uint8x16_t;
+    constexpr uchar Name = 1, Digit = 2, Punct = 4, White = 8, Same = 16, Equal = 32, Sign = 64;
+    static_assert(Ident == 256 && Number == 257 && sizeof(uint) == 4);
+    static const auto table = [] {
+        std::array<uchar, 128> t = {};
+        for (uint c = 0; c < t.size(); ++c) {
+            uchar probe[] = {uchar(c), 0};
+            uint start = Plain;
+            uint kind = step(start, probe, 1);
+            if (word(c)) {
+                t[c] = Name | (digit(c) ? Digit : 0) | (exponentLetter(c) ? Sign : 0);
+                if (c == '_') t[c] |= Same; // __extension__
+            } else if (!kind) t[c] = White;
+            else if (kind == c && c != '/' && c != '.') {
+                t[c] = Punct;
+                probe[1] = uchar(c);
+                if (multiOperator(probe, 2)) t[c] |= Same;
+                probe[1] = '=';
+                if (multiOperator(probe, 2)) t[c] |= Equal;
+            }
+        }
+        return t;
+    }();
+    const auto low = vld1q_u8_x4(table.data()), high = vld1q_u8_x4(table.data() + 64);
+    uint count = 0, delta = ChunkSize;
+    for (uint i = begin; i < end; i += 16, kinds += 16 * sizeof(uint)) {
+        const uchar *p = src + i;
+        // The sentinel makes one byte of lookahead safe. A trailing
+        // literal prefix or exponent sign can change the preceding token.
+        if (end - i >= 16 && state <= Exponent &&
+            !(state == Exponent && (p[0] == '+' || p[0] == '-')) &&
+            p[16] != '"' && p[16] != '\'' && !(p[15] == 'u' && p[16] == '8')) {
+            V x = vld1q_u8(p), next = vld1q_u8(p + 1);
+            V tag = vqtbx4q_u8(vqtbl4q_u8(low, x), high, x - 64);
+            V signs = vceqq_u8(next, vdupq_n_u8('+')) | vceqq_u8(next, vdupq_n_u8('-'));
+            V pair = (vceqq_u8(x, next) & Same) | (vceqq_u8(next, vdupq_n_u8('=')) & Equal)
+                   | (signs & Sign);
+            V arrow = vceqq_u8(x, vdupq_n_u8('-')) & vceqq_u8(next, vdupq_n_u8('>'));
+            if (!vmaxvq_u8(vceqzq_u8(tag) | (tag & pair) | arrow)) {
+                // Each word run has one head. Store the low two bytes
+                // of the token kind in separate lanes of a 4-way store.
+                V wordBytes = tag & Name;
+                V prior = vextq_u8(vdupq_n_u8(state != Plain), wordBytes, 15);
+                V heads = wordBytes & ~prior;
+                V punct = vtstq_u8(tag, vdupq_n_u8(Punct));
+                V value = (x & punct) | (heads & (tag >> 1));
+                uint8x16x4_t output = {{value, heads, vdupq_n_u8(0), vdupq_n_u8(0)}};
+                vst4q_u8(kinds, output);
+                count += vaddvq_u8(heads | (punct & 1));
+                delta += vaddvq_u8(vceqq_u8(x, vdupq_n_u8('{')) & 1);
+                delta -= vaddvq_u8(vceqq_u8(x, vdupq_n_u8('}')) & 1);
+                // Carry the kind of the final run across the next boundary.
+                if (!word(p[15])) state = Plain;
+                else {
+                    uint j = 15;
+                    while (j && word(p[j - 1])) --j;
+                    bool number = !j && state != Plain ? state != Word : digit(p[j]);
+                    state = !number ? Word : exponentLetter(p[15]) ? Exponent : Numeric;
+                }
+                continue;
+            }
+        }
+        uint n = end - i < 16 ? end : i + 16;
+        uint t = transition(u, src, i, n, state, kinds);
+        state = t & 255;
+        count += (t >> 8) & 255;
+        delta += (t >> 16) - ChunkSize;
+    }
+    return (delta << 16) | (count << 8) | state;
+}
+#endif
+
 // The CPU knows each chunk's incoming state. When scratch is available,
 // retain the result of step for each byte until token emission.
 template<class Group = uint[ChunkSize]>
@@ -258,6 +340,10 @@ inline void serialPrefix(Unit *u, const uchar *src, Chunk *chunks, Group *scratc
     for (uint begin = 0; begin < u->size; begin += ChunkSize, ++chunks) {
         uint end = begin + ChunkSize < u->size ? begin + ChunkSize : u->size;
         auto *kinds = scratch ? reinterpret_cast<uchar *>(scratch++) : nullptr;
+#if defined(__aarch64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        if (kinds) chunks->transition[pos.state] = cachedTransition(u, src, begin, end, pos.state, kinds);
+        else
+#endif
         chunks->transition[pos.state] = transition(u, src, begin, end, pos.state, kinds);
         pos = scanRange(chunks, 1, pos);
     }

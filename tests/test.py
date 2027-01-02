@@ -197,6 +197,7 @@ def codegen_tests():
     optimization.reachable_imports()
     optimization.optimized_conditions()
     optimization.value_optimization()
+    optimization.function_facts()
     optimization.value_matrix()
     optimization.bit_branches()
     optimization.bit_branch_limits()

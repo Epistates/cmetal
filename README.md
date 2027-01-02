@@ -43,6 +43,7 @@ If the current session cannot see a GPU, use `./build/cmetal --cpu examples/fibo
 | `--verify` | Also run the CPU implementation and compare preprocessing, diagnostics and output bytes |
 | `--cpu` | Run the shared passes on the CPU |
 | `--stats` | Report work counts without timing |
+| `--facts` | Write [JSON for each source](docs/guide.md#inspect-function-output) with function sizes and optimization counts |
 | `--profile` | Report work counts, elapsed time, process CPU time and Metal device time |
 
 On Apple silicon, `make bench-compare` runs the same inputs on the CPU and GPU and checks the object bytes. See [comparing the backends](docs/testing.md#comparing-the-backends) for the warmup rules and how to interpret the timings under load.

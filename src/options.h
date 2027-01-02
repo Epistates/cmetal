@@ -65,7 +65,7 @@ struct ImageOptions {
 struct Options {
     bool cpu = false, verify = false, worker = false, help = false, profile = false, stats = false;
     bool compileOnly = false, preprocessOnly = false, archive = false, relocatable = false;
-    bool metalLink = false, showVersion = false;
+    bool metalLink = false, showVersion = false, facts = false;
     U64 elfBase = 0;
     std::vector<std::string> loadDylibs;
     CodeOptions code;
@@ -185,6 +185,7 @@ struct Options {
             else if (arg == "--verify") verify = true;
             else if (arg == "--profile") profile = true;
             else if (arg == "--stats") stats = true;
+            else if (arg == "--facts") facts = true;
             else if (arg == "--no-share-headers") code.shareHeaders = false;
             else if (arg == "--no-guard-cache") code.guardCache = false;
             else if (arg == "-O0") code.optimize = 0;
@@ -294,6 +295,8 @@ struct Options {
         }
         if (cpu && verify) throw std::runtime_error("--cpu and --verify are mutually exclusive");
         if (stats && profile) throw std::runtime_error("--stats and --profile are mutually exclusive");
+        if (facts && (skipCompile() || deps.file == "-" || (inputs.empty() && !binaries.empty())))
+            throw std::runtime_error("--facts requires compiling source with stdout available for JSON");
         if (worker) {
             for (int i = 1; i < argc; ++i) {
                 std::string arg = argv[i];

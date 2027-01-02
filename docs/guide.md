@@ -8,6 +8,7 @@ Run commands from the project root.
 - [Precompile Metal pipelines](#precompile-metal-pipelines)
 - [Troubleshooting](#troubleshooting)
 - [Choose the generated code](#choose-the-generated-code)
+- [Inspect function output](#inspect-function-output)
 - [Debug a compiled program](#debug-a-compiled-program)
 - [Reuse the compiler between builds](#reuse-the-compiler-between-builds)
 - [Use the object directly](#use-the-object-directly)
@@ -114,6 +115,33 @@ xcrun otool -tv build/optimized.o
 ./build/cmetal --verify --stats -finline -c tests/inline_calls.c -o build/inlined.o
 ```
 
+## Inspect function output
+
+Use `--facts` to see what changed in generated code without measuring elapsed time. For example, this reports the function that contains the tail call in the Fibonacci example.
+
+```sh
+./build/cmetal --verify --facts -O2 -c examples/fibonacci.c -o build/fibonacci.o
+```
+
+CMetal writes one JSON object per C input to stdout in command line order. It reports only the last pass of `--repeat`. With `--verify` it compares each record against the CPU reference. You can also pass `--stats` or `--profile` for batch totals on stderr.
+
+| Field | Meaning |
+| --- | --- |
+| `cmetal_facts` | Format version, currently 1 |
+| `input`, `opt` | Input path and optimization level |
+| `inlined_calls` | Number of call sites inlined across the translation unit |
+| `functions` | Functions with bodies, in symbol order. Each has a C `name` and a `status` of `emitted`, `discarded` or `inline_only` |
+| `symbol` | Mach-O name of the emitted function, including any assembler label |
+| `code_bytes` | Bytes of arm64 instructions for an emitted function, excluding separate registration helpers, literal data and debug sections |
+| `direct_branches` | Each direct branch with a relocation, in instruction order |
+| `calls`, `tail_calls`, `constant_folds`, `dead_stores` | The emitted function's contributions to the corresponding compilation counts |
+
+Each branch records the byte `offset` from the start of its function, the arm64 `op` (`bl` for a call or `b` for a tail branch), the Mach-O `target` and whether the object defines that symbol (`defined_here`). For example, `print_number` in the command above ends in a `b` to `_putchar` with `defined_here` false. This identifies calls that still need a definition at link time. Compiler helpers can appear here too. Indirect calls have no fixed target. Several call sites can share one tail branch, so the list length can differ from `calls`.
+
+A discarded private function can have been inlined or simply unused. The report makes no assumption about which happened. An `inline_only` definition supplies no external definition in this translation unit. Both statuses omit the symbol, branches and counters. A file containing only objects has an empty function list.
+
+A compile or link failure suppresses the report. It cannot share stdout with dependency rules (`-MF -`), and requires compilation, so omit `-E`, `-M` and `-MM`. In [worker mode](#reuse-the-compiler-between-builds), read the lines from the response's `stdout` string.
+
 ## Debug a compiled program
 
 Use `-gline-tables-only` or its CMetal shorthand `-g` for DWARF v4 function names and statement locations. LLDB shows inlined helpers with their call sites when the optimization leaves instructions to step through. The executable gets a companion `.dSYM` bundle. Objects and static library members carry their own debug sections.
@@ -154,7 +182,7 @@ Run an existing build that uses `$(CC)` and the supported compiler flags. The co
 ./build/cmetal --build /bin/sh -c 'exec make -j8 "CC=$CC"'
 ```
 
-`--build` sets `CC` for the command and returns its exit status. Metal is the default. Set `--verify` or `--cpu` **before** `--build`. The compiler reuses its Metal device, pipelines and working memory. Compatible single-source `-c` requests can share a dispatch. Each gets its own `-o`, [dependency file](#track-make-dependencies), stdout, stderr and status. On a compile error the group runs again individually, so successful recipes still get their objects. Queries, preprocessing and links run separately. `--stats` reports the number of requests, objects in successful groups, shared batches, retries, retained pipelines and compiler buffer allocations across the build.
+`--build` sets `CC` for the command and returns its exit status. Metal is the default. Set `--verify` or `--cpu` **before** `--build`. The compiler reuses its Metal device, pipelines and working memory. Compatible single-source `-c` requests can share a dispatch. Each gets its own `-o`, [dependency file](#track-make-dependencies), stdout, stderr and status. On a compile error the group runs again individually, so successful recipes still get their objects. Queries, preprocessing, links and requests for individual reports run separately. `--stats` reports the number of requests, objects in successful groups, shared batches, retries, retained pipelines and compiler buffer allocations across the build.
 
 Use a trusted local build. The temporary `CC` path and private socket live only for this command. Keep any configure step that caches that path inside the same session, or override `CC` at build time. The compiler sees the working directory and arguments of each invocation and inherits its environment from the original `cmetal` process. Supply SDK and toolchain settings when starting the build.
 
@@ -280,6 +308,8 @@ Pass all the sources in one invocation. The [primes example](../examples/primes)
 The default batch holds **up to 64 files and 1 MiB of combined source**. Set `--batch-size N` from 1 to 256 to change the file limit. If expansion takes the batch over 1 MiB, the driver splits the expanded files into smaller groups. A regular group normally runs in one Metal command buffer. Larger grids add a symbol scheduling pass, and `-g` adds a source mapping pass. For sources at least 256 KiB, two extra dispatches split the lexical scan across 16 KiB blocks. A single file over 1 MiB runs alone, up to 16 MiB. It uses a second command buffer so the driver can size the remaining allocations using the actual token count. Symbols, diagnostics and object bytes stay separate for each input. The driver reuses buffers across batches in the same process, growing them when necessary.
 
 A source with an unusually dense declaration list can exceed its first symbol reservation. CMetal widens the affected files to their full limits and compiles the group again before reporting any diagnostics or writing outputs. `--stats` includes these retries. Subsequent compilations can use the last observed counts for files of the same size at the same positions in the batch.
+
+In `--cpu` mode CMetal uses up to eight worker slots for a batch. It can split a large file across several slots. Use `CMETAL_CPU_JOBS=1 ./build/cmetal --cpu -c examples/fibonacci.c -o build/fibonacci.o` to force serial compilation. The setting accepts decimal integers from 1 through 4294967295. Values above eight use eight slots. A resident worker or SDK session reads the setting when it starts. The CPU reference for `--verify` always runs serially.
 
 `--verify` compares each result with an isolated CPU compilation. A compile error reports the first failed input in command-line order. The driver stages files until all batches and any link or archive step succeed. Compilation errors, missing headers and link errors leave previous outputs intact. Publication replaces each file with a separate rename.
 

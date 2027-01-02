@@ -7,7 +7,9 @@ struct Session {
     bool cpu, verify;
     Compiler compiler, reference;
     Session(bool useCPU, bool compare, const char *archivePath = nullptr)
-        : cpu(useCPU), verify(compare), compiler(useCPU, archivePath), reference(true) {}
+        : cpu(useCPU), verify(compare),
+          compiler(useCPU, archivePath, useCPU ? std::getenv("CMETAL_CPU_JOBS") : nullptr),
+          reference(true) {}
 };
 
 // Complete one request before reading another. A fresh autorelease pool,

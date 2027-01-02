@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
@@ -639,6 +640,7 @@ class Compiler {
     bool timing = false;
     CodeOptions code;
     size_t allocations = 0;
+    uint cpuLimit = 8;
 
     id<MTLComputePipelineState> pipeline(NSString *name) {
         if (!pipelines[name]) {
@@ -687,6 +689,19 @@ class Compiler {
         auto p = pipeline(name);
         bindBuffers(p, args...);
         [encoder dispatchThreads:MTLSizeMake(count, 1, 1) threadsPerThreadgroup:MTLSizeMake(groupWidth(p), 1, 1)];
+    }
+
+    // Separate threadgroups keep unrelated include stacks and long files
+    // from holding up their neighbors in the same SIMD group. Cooperative
+    // passes also use the other lanes for work within the file.
+    enum FileWork { OneThread, OneGroup };
+    template<class F, class... Args>
+    void dispatchFiles(NSString *name, uint files, FileWork work, F cpu, Buffer<Args> &...args) {
+        if (!device) return dispatch(name, files, cpu, args...);
+        auto p = pipeline(name);
+        bindBuffers(p, args...);
+        uint width = work == OneThread ? 1 : uint(std::min(p.threadExecutionWidth, p.maxTotalThreadsPerThreadgroup));
+        [encoder dispatchThreadgroups:MTLSizeMake(files, 1, 1) threadsPerThreadgroup:MTLSizeMake(width, 1, 1)];
     }
 
     void schedule(Offsets total, uint files, Buffer<uint> &jobs) {
@@ -747,8 +762,18 @@ class Compiler {
     }
 
 public:
-    explicit Compiler(bool cpu, const char *archivePath = nullptr) {
-        if (cpu) return;
+    explicit Compiler(bool cpu, const char *archivePath = nullptr, const char *jobLimit = nullptr) {
+        if (cpu) {
+            if (jobLimit && *jobLimit) {
+                uint n = 0;
+                const char *end = jobLimit + std::strlen(jobLimit);
+                auto result = std::from_chars(jobLimit, end, n);
+                if (result.ec != std::errc{} || result.ptr != end || !n)
+                    throw std::runtime_error("CMETAL_CPU_JOBS must be a positive integer");
+                cpuLimit = std::min(cpuLimit, n);
+            }
+            return;
+        }
         device = MTLCreateSystemDefaultDevice();
         if (!device || !device.hasUnifiedMemory)
             throw std::runtime_error("no unified-memory Metal device visible. Run in a GPU-enabled "
@@ -939,13 +964,13 @@ public:
                 // the header cache, between submissions.
                 auto runRoots = [&](auto &...buffers) {
                     if (device || !useCaches || active == 1)
-                        return dispatch(@"preprocessSources", active, preprocessSources, buffers...);
+                        return dispatchFiles(@"preprocessSources", active, OneThread, preprocessSources, buffers...);
                     uint bytes = 0;
                     for (uint k = 0; k < active; ++k)
                         bytes += store.files[p.jobs.data[p.active.data[k]].root].size;
                     uint lanes = cpuSlots(active, bytes);
                     maxSlots = std::max(maxSlots, lanes);
-                    runFiles(active, lanes, [&](uint i, uint) { preprocessSources(buffers.data..., i); });
+                    runTasks(active, lanes, [&](uint i, uint) { preprocessSources(buffers.data..., i); });
                 };
                 runRoots(p.files, p.normalized, p.locations, p.active, p.states, p.jobs,
                          p.output, p.origins, p.headers, p.raw, p.streams);
@@ -1195,15 +1220,16 @@ public:
 
     // Amortize dispatch over at least 16 KiB per worker on average and
     // bound parser scratch to eight slots.
-    static uint cpuSlots(uint count, uint bytes) {
-        return std::max(1u, std::min({count, 8u, bytes / 16384u}));
+    uint cpuSlots(uint count, uint bytes) const {
+        return std::max(1u, std::min({count, cpuLimit, bytes / 16384u}));
     }
 
-    // Keep the lane index stable for scratch reuse. A worker that finishes
-    // a short file can pick up another while a longer file is in progress.
+    // A lane keeps its private parser scratch as it picks up more files
+    // or ranges. The caller joins all lanes before reusing that scratch.
     template<class F>
-    static void runFiles(uint count, uint lanes, const F &run) {
-        if (lanes == 1) {
+    static void runTasks(uint count, uint lanes, const F &run) {
+        lanes = std::min(lanes, count);
+        if (lanes <= 1) {
             for (uint i = 0; i < count; ++i) run(i, 0);
             return;
         }
@@ -1218,24 +1244,60 @@ public:
         });
     }
 
+    // Each worker takes a contiguous range of symbols in one file. Prefix
+    // counts assign ranges to their file without a per-symbol job list.
+    template<class F>
+    static void runSymbols(const File *files, uint count, uint kind, uint lanes, const F &run) {
+        constexpr uint grain = 16;
+        uint ends[MaxBatchFiles], total = 0;
+        for (uint i = 0; i < count; ++i) {
+            const Unit &u = files[i].unit;
+            if (!u.diag.error && (kind != InitializerJobs || u.objects))
+                total += (u.symbols + grain - 1) / grain;
+            ends[i] = total;
+        }
+        if (!total) return;
+        runTasks(total, lanes, [&](uint range, uint slot) {
+            uint i = uint(std::upper_bound(ends, ends + count, range) - ends);
+            uint first = (range - (i ? ends[i - 1] : 0)) * grain;
+            WorkGrid grids[JobKinds] = {};
+            grids[kind].base = ticket(i, first);
+            grids[kind].limit = ticket(i, std::min(first + grain, files[i].unit.symbols));
+            run(grids, i, slot);
+        });
+    }
+
     template<class T> static T *cpuData(Buffer<T> &buffer, uint) { return buffer.data; }
     static Scratch *cpuData(Buffer<Scratch> &buffer, uint lane) { return buffer.data + lane; }
 
     double compilePass(Offsets total, uint count, Buffer<uchar> &sourceBuffer, bool large, uint lanes,
-                       bool verifyReference) {
+                       bool verifyReference, bool split) {
         Arena &a = arena;
         Buffer<uint> jobs;
-        // Ordinary batches assign a lane to each file. For a single file
-        // of at least 128 chunks, give layout exactly one SIMD group.
-        uint layoutGrid = count;
-        if (device && count == 1 && total.chunk >= 128 && !code.debug) {
-            auto p = pipeline(@"layoutObject");
-            layoutGrid = uint(std::min(p.threadExecutionWidth, p.maxTotalThreadsPerThreadgroup));
-            a.files.data[0].layoutLanes = layoutGrid;
-        }
         // Each header group is idle until readHeaders, after its file's
         // tokens are complete. Keep the verifier on the two-scan path.
         HeaderGroup *saved = !device && !verifyReference ? a.headers.data : nullptr;
+
+        // Start the large files first when the distribution is uneven.
+        // Only the work queue changes. Output and errors stay in input order.
+        uint order[MaxBatchFiles];
+        if (lanes > 1) {
+            uint largest = 0;
+            for (uint i = 0; i < count; ++i) {
+                order[i] = i;
+                largest = std::max(largest, a.files.data[i].unit.size);
+            }
+            if (count > lanes && uint64_t(largest) * count >= 2 * total.source)
+                std::sort(order, order + count, [&](uint i, uint j) {
+                    uint x = a.files.data[i].unit.size, y = a.files.data[j].unit.size;
+                    return x != y ? x > y : i < j;
+                });
+        }
+        auto runFiles = [&](const auto &run) {
+            runTasks(count, lanes, [&](uint i, uint slot) {
+                run(lanes > 1 ? order[i] : i, slot);
+            });
+        };
 
         // Normal batches need only one submission. A large single input
         // trades an extra wait for much smaller backend buffers.
@@ -1243,9 +1305,9 @@ public:
             dispatch(@"summarizeChunks", total.chunk, summarizeChunks, a.files, a.owners, sourceBuffer, a.chunks);
             if (total.block)
                 dispatch(@"summarizeBlocks", total.block * States, summarizeBlocks, a.chunks, a.blocks);
-            dispatch(@"scanChunks", count, scanChunks, a.files, a.chunks, a.blocks);
+            dispatchFiles(@"scanChunks", count, OneThread, scanChunks, a.files, a.chunks, a.blocks);
         } else {
-            runFiles(count, lanes, [&](uint i, uint) {
+            runFiles([&](uint i, uint) {
                 File &f = a.files.data[i];
                 serialPrefix(&f.unit, sourceBuffer.data + f.textBase, a.chunks.data + f.base.chunk,
                              saved ? saved + f.base.chunk : nullptr);
@@ -1256,21 +1318,35 @@ public:
         if (total.block)
             dispatch(@"scanBlocks", total.block, scanBlocks, a.chunks, a.blocks);
         // The GPU and serial reference dispatch each step across the batch.
-        // Parallel CPU workers run the same steps for one file at a time.
+        // CPU workers normally take one whole file. With a dominant file
+        // they take ranges instead, joining between dependent passes.
         auto compile = [&](uint file, uint lane) {
             auto perChunk = [&](NSString *name, auto fn, auto &...buffers) {
                 if (lanes == 1) return dispatch(name, total.chunk, fn, buffers...);
+                if (split) return runTasks((total.chunk + 31) / 32, lanes, [&](uint job, uint) {
+                    uint start = job * 32, end = std::min(start + 32, total.chunk);
+                    for (uint i = start; i < end; ++i) fn(buffers.data..., i);
+                });
                 const File &f = a.files.data[file];
                 uint start = f.base.chunk;
                 uint end = start + chunksFor(f.unit.size);
                 for (uint i = start; i < end; ++i) fn(buffers.data..., i);
             };
-            auto perFile = [&](uint grid, NSString *name, auto fn, auto &...buffers) {
-                if (lanes == 1) return dispatch(name, grid, fn, buffers...);
+            auto perFile = [&](NSString *name, auto fn, auto &...buffers) {
+                if (lanes == 1) return dispatchFiles(name, count, OneGroup, fn, buffers...);
+                if (split) return runFiles([&](uint i, uint slot) {
+                    fn(cpuData(buffers, slot)..., i);
+                });
                 fn(cpuData(buffers, lane)..., file);
             };
             auto perJob = [&](NSString *name, uint kind, auto fn, auto &...buffers) {
                 if (lanes == 1) return dispatchJobs(name, kind, fn, buffers...);
+                if (split) {
+                    runSymbols(a.files.data, count, kind, lanes, [&](WorkGrid *grids, uint i, uint slot) {
+                        fn(cpuData(buffers, slot)..., grids, i);
+                    });
+                    return;
+                }
                 fn(cpuData(buffers, lane)..., a.grids.data, file);
             };
 
@@ -1279,12 +1355,12 @@ public:
                 lexChunk(files[owners[i]], s, c, t, i, kinds);
             };
             perChunk(@"lexChunks", lex, a.files, a.owners, sourceBuffer, a.chunks, a.tokens);
-            perFile(count, @"layoutTypes", layoutTypes, a.files, sourceBuffer, a.tokens, a.records, a.chunks);
+            perFile(@"layoutTypes", layoutTypes, a.files, sourceBuffer, a.tokens, a.records, a.chunks);
             perChunk(@"resolveAliases", resolveAliases, a.files, a.owners, sourceBuffer, a.chunks,
                      a.tokens, a.records);
             perChunk(@"readHeaders", readHeaders, a.files, a.owners, sourceBuffer, a.chunks,
                      a.tokens, a.headers, a.table, a.records, a.code);
-            perFile(count, @"indexFunctions", indexFunctions, a.files, sourceBuffer, a.chunks, a.tokens,
+            perFile(@"indexFunctions", indexFunctions, a.files, sourceBuffer, a.chunks, a.tokens,
                     a.symbols, a.table, a.headers, a.records, a.scratch, a.initials, a.ir, a.code);
             if (lanes == 1) schedule(total, count, jobs);
             perJob(@"parseBodies", FunctionJobs, parseBodies, a.files, jobs, sourceBuffer, a.tokens,
@@ -1294,14 +1370,14 @@ public:
                        a.ir, a.bodies, a.code);
             perJob(@"initializeObjects", InitializerJobs, initializeObjects, a.files, jobs, sourceBuffer, a.tokens,
                    a.symbols, a.table, a.scratch, a.bodies, a.initials, a.records);
-            perFile(count, @"markDefinitions", markDefinitions, a.files, a.symbols, a.bodies,
+            perFile(@"markDefinitions", markDefinitions, a.files, a.symbols, a.bodies,
                     a.initials, a.code, a.object, a.ir, a.trace);
             perJob(@"lowerBodies", FunctionJobs, lowerBodies, a.files, jobs, a.symbols, a.bodies,
                    a.ir, a.code, a.relocs, a.records);
             if (code.debug)
                 perJob(@"mapDebugLines", FunctionJobs, mapDebugLines, a.files, jobs, a.symbols, a.bodies,
                        a.ir, a.tokens, a.trace, a.documents, a.positions);
-            perFile(layoutGrid, @"layoutObject", layoutObject, a.files, a.symbols, a.bodies, a.tokens,
+            perFile(@"layoutObject", layoutObject, a.files, a.symbols, a.bodies, a.tokens,
                     a.relocs, a.object, a.initials, a.names, sourceBuffer, a.ir);
             perJob(@"packObject", SymbolJobs, packObject, a.files, jobs, sourceBuffer, a.tokens,
                    a.symbols, a.bodies, a.code, a.relocs, a.object, a.initials, a.trace);
@@ -1311,9 +1387,89 @@ public:
             // CPU work ranges use file indices directly. Set up their shared
             // grid once, before any worker starts reading it.
             schedule(total, count, jobs);
-            runFiles(count, lanes, compile);
+            if (split) compile(0, 0);
+            else runFiles(compile);
         }
         return gpu + finish();
+    }
+
+    // Read only completed, successful files before the next batch reuses
+    // the arena. No extra GPU pass or per-function counters are needed.
+    std::string functionFacts(uint slot, const fs::path &path, std::string_view source) const {
+        @autoreleasepool {
+            NSString *input = [NSString stringWithUTF8String:path.c_str()];
+            if (!input) throw std::runtime_error("--facts needs UTF-8 file names");
+            const File &file = arena.files.data[slot];
+            const Unit &u = file.unit;
+            // Read the names that reached the linker, including asm labels
+            // and compiler helpers. The C identifier alone can be misleading.
+            const uint *object = arena.object.data + file.base.object;
+            uint table = symbolStart(u);
+            size_t strings = table + 16 * size_t(u.symbolCount);
+            if (strings + u.stringSize > u.objectSize)
+                throw std::runtime_error("invalid symbol table in function report");
+            const char *names = reinterpret_cast<const char *>(object) + strings;
+            auto symbolName = [&](uint index) -> NSString * {
+                if (index >= u.symbolCount) throw std::runtime_error("invalid function symbol");
+                uint offset = object[table / 4 + index * 4];
+                if (offset >= u.stringSize || !std::memchr(names + offset, 0, u.stringSize - offset))
+                    throw std::runtime_error("invalid function symbol name");
+                NSString *name = [NSString stringWithUTF8String:names + offset];
+                if (!name) throw std::runtime_error("invalid function symbol encoding");
+                return name;
+            };
+            auto *functions = [NSMutableArray arrayWithCapacity:u.definitions];
+            for (uint i = 0; i < u.symbols; ++i) {
+                uint id = file.base.symbol + i;
+                const Symbol &f = arena.symbols.data[id];
+                if (f.storage != Routine || !f.begin) continue;
+                if (f.name >= u.tokens) throw std::runtime_error("invalid function name index");
+                Token t = arena.tokens.data[file.base.source + f.name];
+                if (t.pos > source.size() || t.value > source.size() - t.pos)
+                    throw std::runtime_error("invalid function name range");
+                NSString *name = [[NSString alloc] initWithBytes:source.data() + t.pos
+                                                        length:t.value encoding:NSUTF8StringEncoding];
+                if (!name) throw std::runtime_error("invalid function name encoding");
+                const Body &b = arena.bodies.data[id];
+                // Unused bodies may have been cleared by layout. Report only
+                // their disposition. A C inline definition can require an import.
+                if (f.inlineOnly || !b.used) {
+                    [functions addObject:@{@"name": name, @"status": f.inlineOnly ? @"inline_only" : @"discarded"}];
+                } else {
+                    // A shared tail exit has one branch relocation even when
+                    // several IR calls reach it. Indirect calls have none.
+                    auto *branches = [NSMutableArray array];
+                    uint start = codeStart(f);
+                    if (start > u.tokens || b.relocs > u.tokens - start ||
+                        size_t(file.base.code) + f.codeBase + b.words > arena.code.capacity)
+                        throw std::runtime_error("invalid function range");
+                    for (uint j = 0; j < b.relocs; ++j) {
+                        Reloc r = arena.relocs.data[file.base.source + start + j];
+                        if (r.target & (LiteralFlag | ObjectFlag)) continue;
+                        if (r.word >= b.words || (!(r.target & RuntimeFlag) && r.target >= u.symbols))
+                            throw std::runtime_error("invalid branch relocation");
+                        uint symbol = r.target & RuntimeFlag ? u.helperSymbols[r.target & 3]
+                                                            : arena.bodies.data[file.base.symbol + r.target].symbol;
+                        NSString *target = symbolName(symbol);
+                        uint word = arena.code.data[file.base.code + f.codeBase + r.word];
+                        if (word != 0x94000000u && word != 0x14000000u)
+                            throw std::runtime_error("invalid direct branch instruction");
+                        bool defined = (object[table / 4 + symbol * 4 + 1] & 0xff00u) != 0; // n_sect
+                        [branches addObject:@{@"offset": @(4 * r.word), @"op": word == 0x94000000u ? @"bl" : @"b",
+                                              @"target": target, @"defined_here": @(defined)}];
+                    }
+                    [functions addObject:@{@"name": name, @"symbol": symbolName(b.symbol), @"status": @"emitted",
+                                           @"code_bytes": @(4 * b.words), @"direct_branches": branches,
+                                           @"calls": @(b.calls), @"tail_calls": @(b.tailCalls),
+                                           @"constant_folds": @(b.folds), @"dead_stores": @(b.deadStores)}];
+                }
+            }
+            NSDictionary *row = @{@"cmetal_facts": @1, @"input": input, @"opt": @(code.optimize),
+                                  @"inlined_calls": @(u.inlinedCalls), @"functions": functions};
+            NSData *json = [NSJSONSerialization dataWithJSONObject:row options:NSJSONWritingSortedKeys error:nullptr];
+            if (!json) throw std::runtime_error("cannot encode function facts");
+            return std::string(static_cast<const char *>(json.bytes), json.length) + '\n';
+        }
     }
 
     std::vector<Product> compile(const CompilerInput *sources, uint count, const DebugInputs &debug, size_t first,
@@ -1364,8 +1520,17 @@ public:
         uint retries = 0, jobs[JobKinds] = {}, scheduled = 0, cpuLanes = 1;
         for (;;) {
             total = a.prepare(device, sources, count, code, debug, first, expanded, cursor, slots);
-            if (!device && !verifyReference) cpuLanes = cpuSlots(count, total.source);
-            gpu += compilePass(total, count, sourceBuffer, large, cpuLanes, verifyReference);
+            bool split = false;
+            if (!device && !verifyReference) {
+                // Extra barriers only pay for themselves on large files.
+                // Avoid nested dispatch. Choose one schedule for the batch.
+                uint threshold = count == 1 ? 64 * 1024 : 128 * 1024;
+                split = cpuLimit > 1 && std::any_of(a.files.data, a.files.data + count, [&](const File &f) {
+                    return f.unit.size >= threshold && f.unit.size * 3 >= total.source;
+                });
+                cpuLanes = cpuSlots(split ? cpuLimit : count, total.source);
+            }
+            gpu += compilePass(total, count, sourceBuffer, large, cpuLanes, verifyReference, split);
             if (profile && device && compactJobs(total)) {
                 // Include work already done on unaffected files when a
                 // dense declaration list triggers another submission.

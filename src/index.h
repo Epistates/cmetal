@@ -853,6 +853,97 @@ MC_NOINLINE inline void bindBuiltins(DEV Unit *u, DEV const uchar *src, DEV cons
     }
 }
 
+#ifdef __METAL_VERSION__
+// For a file of independent routine headers the symbol order and both
+// arenas are prefix sums. Fill the disjoint ranges in parallel, leaving
+// just collision handling to the ordered lane. Until that succeeds the
+// unit is unchanged and the ordered parser can replace all scratch data.
+inline bool indexRoutines(DEV Unit *u, DEV const uchar *src, DEV const Token *ts,
+                          DEV const Chunk *chunks, DEV const HeaderGroup *decls, ExtraHeaders extra,
+                          DEV Symbol *fs, DEV uint *table, DEV Op *ir, uint lane, uint width) {
+    if (!extra.count || u->symbols || u->subsections) return false;
+    uint blocks = chunksFor(u->size), count = 0;
+    bool valid = true;
+    for (uint b = lane; b < blocks; b += width) {
+        uint n = chunks[b].headers;
+        count += n;
+        if ((chunks[b].flags & HasLibcalls) || n > extra.count + 1 ||
+            (n && decls[b].first.diag.error)) valid = false;
+        for (uint j = 0; j < n; ++j)
+            if (!(decls[b].starts[j] & ReadyHeader)) valid = false;
+    }
+    count = metal::simd_sum(count);
+    if (!metal::simd_all(valid) || count < width || count > u->tokens || count > u->symbolCapacity)
+        return false;
+
+    uint symbols = 0, irWords = 0, codeWords = 0, definitions = 0, locals = 0;
+    for (uint first = 0; first < blocks; first += width) {
+        uint b = first + lane, n = b < blocks ? chunks[b].headers : 0;
+        uint id = symbols + metal::simd_prefix_exclusive_sum(n);
+        symbols += metal::simd_sum(n);
+        uint moreIR = 0, moreCode = 0;
+        for (uint j = 0; j < n; ++j) {
+            DEV const Declaration &d = !j ? decls[b].first : extra.base[b * extra.count + j - 1];
+            // The IR arena already holds at least one slot per token.
+            // Body parsing will overwrite this temporary list of buckets.
+            ir[id + j].arg = d.slot;
+            DEV Symbol &f = fs[id + j];
+            f = d.fn;
+            if (f.inlineOnly || (f.local && !f.begin)) valid = false;
+            if (!f.begin) continue;
+            f.irBase = moreIR;
+            f.codeBase = moreCode;
+            moreIR += irLimit(f);
+            moreCode += codeLimit(f);
+            ++definitions;
+            locals += f.local;
+        }
+        uint startIR = irWords + metal::simd_prefix_exclusive_sum(moreIR);
+        uint startCode = codeWords + metal::simd_prefix_exclusive_sum(moreCode);
+        irWords += metal::simd_sum(moreIR);
+        codeWords += metal::simd_sum(moreCode);
+        for (uint j = 0; j < n; ++j) {
+            DEV Symbol &f = fs[id + j];
+            if (!f.begin) continue;
+            f.irBase += startIR;
+            f.codeBase += startCode;
+        }
+    }
+    metal::simdgroup_barrier(metal::mem_flags::mem_device);
+    if (!metal::simd_all(valid)) return false;
+    definitions = metal::simd_sum(definitions);
+    locals = metal::simd_sum(locals);
+
+    uint slots = tableSize(u->symbolCapacity);
+    if (!lane) {
+        for (uint id = 0; id < symbols; ++id) {
+            uint slot = ir[id].arg;
+            while (table[slot] != None && !sameName(src, ts[fs[id].name], ts[fs[table[slot]].name]))
+                slot = (slot + 1) % slots;
+            if (table[slot] != None) { valid = false; break; }
+            table[slot] = id;
+        }
+    }
+    if (!metal::simd_all(valid)) {
+        // A repeated name needs the ordinary declaration merge, including
+        // its linkage checks, prototype completion and diagnostic order.
+        metal::simdgroup_barrier(metal::mem_flags::mem_device);
+        for (uint i = lane; i < slots; i += width) table[i] = None;
+        metal::simdgroup_barrier(metal::mem_flags::mem_device);
+        return false;
+    }
+    if (!lane) {
+        u->prototypes = 0;
+        u->symbols = symbols;
+        u->irCapacity = irWords;
+        u->codeCapacity = codeWords;
+        u->definitions = definitions;
+        u->localCount = locals;
+    }
+    return true;
+}
+#endif
+
 inline void declarations(DEV Unit *u, DEV const uchar *src, DEV const Chunk *chunks,
                          DEV Token *ts, DEV Symbol *fs, DEV uint *table,
                          DEV const HeaderGroup *decls, DEV Records *records, DEV Scratch *scratch,

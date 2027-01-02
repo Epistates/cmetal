@@ -71,8 +71,10 @@ int perform(mc::Session &driver, const Input *input, size_t argc, const char *co
     mc::BuildFiles files;
     mc::Dependencies deps(opts);
     std::vector<mc::fs::path> objects;
-    std::string preprocessed;
-    return mc::compile(opts, driver, files, deps, objects, preprocessed, err, nullptr, &memory) ? 0 : 1;
+    std::string text;
+    if (!mc::compile(opts, driver, files, deps, objects, text, err, nullptr, &memory)) return 1;
+    if (opts.facts) mc::writeText(out, text);
+    return 0;
 }
 
 cmetal_result *request(cmetal_session *session, const Input *input, size_t argc, const char *const *argv) noexcept {
