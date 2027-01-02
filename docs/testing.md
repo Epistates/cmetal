@@ -119,11 +119,27 @@ make test-gpucc
 make test-gpucc-metal
 # Run one level with both linkers
 python3 -B tests/gpucc.py --verify --level 2 --linker apple metal
+# Compare the language fixtures and mixed Clang calls
+python3 -B tests/gpucc.py --cpu --suite c11_c23 abi
 # Inspect a trusted checkout or an unpacked source archive
 GPUCC=/path/to/gpucc python3 -B tests/gpucc.py --cpu --current --suite preprocessor
 ```
 
-The pinned suite includes 100 optimizer programs, 44 preprocessor programs and 16 code quality benchmarks. CMetal runs each at `-O0` through `-O3` with the Apple linker by default. The Metal target also checks that both compiler backends agree. Each executable must exit successfully and print the same bytes as an arm64 Clang build with floating point contraction off. The benchmarks use `SCALE_DIV=16` to check their results. These runs do not measure performance. Only use `--current` for sources you trust, since the tests execute native code.
+The pinned suite contains 260 programs. The default uses the Apple linker and all four levels from `-O0` through `-O3`. Each executable must exit successfully and print the same bytes as an arm64 Clang build with floating point contraction off. The Metal target also checks agreement between CMetal’s CPU and GPU backends.
+
+| Suite | Programs | What runs |
+| --- | ---: | --- |
+| `opt` | 100 | Optimizer fixtures |
+| `preprocessor` | 44 | Programs relying on preprocessor behavior |
+| `opt_benchmarks` | 16 | Reduced code quality workloads with `SCALE_DIV=16` for correctness |
+| `c11_c23` | 64 | Language and library fixtures with each file’s requested standard |
+| `abi` | 36 | Caller and callee compiled as separate translation units |
+
+For the ABI pairs the Apple linker runs three combinations. CMetal compiles both sides, the caller alone and the callee alone. Clang supplies the remaining object in each mixed build. The [Metal linker](guide.md#link-an-executable-on-metal) takes both C sources directly. The default suite therefore tests 1,328 executable runs against Clang. Adding `--linker apple metal` brings the total to 2,368.
+
+If the Clang SDK has no `<uchar.h>`, the runner announces a temporary header containing just `char16_t` and `char32_t`, defined using Clang’s own target type macros. Only the Clang reference builds that include this header receive the extra include path. The original fixtures and CMetal inputs stay unchanged.
+
+These runs test behavior. Measure performance separately. Only use `--current` for sources you trust, since the tests execute native code.
 
 The optional downloads go under `build/upstream/`. [The fetch script](../scripts/fetch-upstream.sh) verifies each new archive with SHA-256 before extraction. It leaves existing trees alone. The test targets use temporary build directories and do not download anything.
 
