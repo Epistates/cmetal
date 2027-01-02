@@ -1475,6 +1475,17 @@ struct Arm64 {
             save(op.slot, 2);
             return;
         }
+        // Scale the signed element count once, before taking the
+        // reservation. A failed exclusive store retries the update only.
+        if ((op.kind == AtomicAdd || op.kind == AtomicSub) && op.pc > 1) {
+            if (op.pc == 2 || op.pc == 4 || op.pc == 8 || op.pc == 16) {
+                uint n = op.pc == 2 ? 1 : op.pc == 4 ? 2 : op.pc == 8 ? 3 : 4;
+                word32(0xd3400021u | ((64 - n) << 16) | ((63 - n) << 10)); // lsl x1, x1, #n
+            } else {
+                literal(3, op.pc, 0);
+                word32(0x9b037c21u); // mul x1, x1, x3
+            }
+        }
         // No memory traffic between the exclusive load and store.
         word32(0x085ffc02u | size); // retry: ldaxr w2, [x0]
         if (op.kind == AtomicExchange || op.kind == AtomicTestSet) move(3, 1);

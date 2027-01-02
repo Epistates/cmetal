@@ -204,15 +204,22 @@ enum Type : uint {
     // Its component determines its rank, memory alignment and FP registers.
     HalfType = 16, FloatType = 18, DoubleType = 20, LongDoubleType = 22, RowType = 24,
     FunctionSymbol = 25, ForwardEnum = 26, VectorType = 27, NullptrType = 28, BaseMask = 31,
-    // AtomicQual identifies the integer base, including through pointers.
+    // AtomicQual identifies an atomic base, including through pointers.
     // Tags and function symbol indices occupy at most bits 16 through 29.
     AtomicQual = 1u << 30, ZeroFlag = 1u << 31, Pointer = 32, MaxPointer = 4 * Pointer, PointerMask = 7 * Pointer,
     ConstQual = 256, VolatileQual = 512, RestrictQual = 1024,
+    // An object base cannot be restrict qualified. Use that bit to
+    // identify an atomic first star, independently of an atomic base.
+    AtomicPointerQual = RestrictQual,
     QualMask = ConstQual | VolatileQual | RestrictQual, TagShift = 20, TypeMask = (1u << TagShift) - 1
 };
 inline uint baseType(uint t) { return t & BaseMask; }
 inline bool pointer(uint t) { return (t & PointerMask) != 0; }
-inline bool maxPointer(uint t) { return (t & PointerMask) >= MaxPointer; }
+inline bool fourthPointer(uint t) { return (t & PointerMask) >= MaxPointer; }
+inline bool maxPointer(uint t) {
+    // At depth four the encoding needs the base restrict bit again.
+    return fourthPointer(t) || ((t & PointerMask) == 3 * Pointer && (t & AtomicPointerQual));
+}
 inline bool isVoid(uint t) { return (t & ~QualMask) == VoidType; }
 // Only a single star gives void its generic pointer conversions. A void **
 // points at a pointer object and follows the usual typed pointer rules.
@@ -246,19 +253,23 @@ inline bool indirectValue(uint t) { return record(t) || complexType(t); }
 // This keeps the full tag and every type in one 32-bit word.
 inline uint qualifierShift(uint t) { return 3 * ((t & PointerMask) / Pointer); }
 inline uint qualifiers(uint t) {
-    if (maxPointer(t)) return ((t & (3 * Pointer)) << 3) | (t & RestrictQual);
+    if (fourthPointer(t)) return ((t & (3 * Pointer)) << 3) | (t & RestrictQual);
     return (t >> qualifierShift(t)) & QualMask;
 }
 inline uint qualifierBits(uint t, uint q) {
-    if (maxPointer(t)) return ((q & (ConstQual | VolatileQual)) >> 3) | (q & RestrictQual);
+    if (fourthPointer(t)) return ((q & (ConstQual | VolatileQual)) >> 3) | (q & RestrictQual);
     return (q & QualMask) << qualifierShift(t);
 }
 inline uint qualify(uint t, uint q) { return t | qualifierBits(t, q); }
 inline bool isConst(uint t) { return (qualifiers(t) & ConstQual) != 0; }
-inline bool isAtomic(uint t) { return !pointer(t) && (t & AtomicQual); }
+inline bool atomicPointer(uint t) { return (t & PointerMask) == Pointer && (t & AtomicPointerQual); }
+inline bool isAtomic(uint t) { return pointer(t) ? atomicPointer(t) : (t & AtomicQual) != 0; }
+inline uint nonAtomic(uint t) {
+    return !pointer(t) ? t & ~AtomicQual : atomicPointer(t) ? t & ~AtomicPointerQual : t;
+}
 inline bool isVolatile(uint t) { return (qualifiers(t) & VolatileQual) != 0 || isAtomic(t); }
 inline uint signatureType(uint t) { return t & ~qualifierBits(t, QualMask); }
-inline uint pointee(uint t) { return signatureType(t) - Pointer; }
+inline uint pointee(uint t) { return nonAtomic(signatureType(t)) - Pointer; }
 // An enum is compatible with its integer representation. Two different
 // enumerations retain distinct identities even when the widths agree.
 inline bool compatibleType(uint a, uint b) {
@@ -321,7 +332,7 @@ inline bool comparison(uint k) {
 inline bool nullLiteral(uint t) { return (t & ZeroFlag) != 0 || nullType(t); }
 // Strip top-level qualifiers without losing the identity of an enum
 // or vector. Pointer casts retain every qualifier below the outer star.
-inline uint castTarget(uint t) { return pointer(t) ? signatureType(t) : t & ~(QualMask | AtomicQual); }
+inline uint castTarget(uint t) { return nonAtomic(signatureType(t)); }
 // An explicit object pointer cast can change the pointee and its qualifiers.
 // Only an integer zero cast directly to void * is itself a null constant.
 inline bool functionVoidPair(uint a, uint b) {
@@ -347,8 +358,8 @@ inline bool pointerEquality(uint a, uint b, bool gnu) {
 // Both arms undergo lvalue conversion. Merge only the qualifiers of the
 // immediate pointees, keeping deeper pointer types compatible.
 inline uint conditionalType(uint a, uint b, bool gnu) {
-    a = signatureType(a);
-    b = signatureType(b);
+    a = nonAtomic(signatureType(a));
+    b = nonAtomic(signatureType(b));
     if (a == VoidType || b == VoidType) return gnu || a == b ? VoidType : None;
     if (record(a) || record(b)) return a == b ? a : None;
     if (pointer(a) && nullLiteral(b)) return a & ~ZeroFlag;

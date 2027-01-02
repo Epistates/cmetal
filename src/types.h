@@ -429,7 +429,10 @@ inline uint readQualifiers(DEV const Token *ts, REF uint &i) {
 }
 inline uint skipQualifiers(DEV const Token *ts, uint i) {
     uint q = readQualifiers(ts, i);
-    if ((q & AtomicQual) && ts[i].kind == '(' && ts[i - 1].kind == AtomicSpec) ++i;
+    if ((q & AtomicQual) && ts[i].kind == '(' && ts[i - 1].kind == AtomicSpec) {
+        ++i;
+        readQualifiers(ts, i);
+    }
     return i;
 }
 inline bool typeStart(uint k) {
@@ -553,7 +556,10 @@ inline uint pointers(DEV const Records *r, DEV const Token *ts, REF uint &i, uin
         if (maxPointer(type)) return None;
         ++i;
         uint q = readQualifiers(ts, i);
-        if (q & AtomicQual) return None; // atomic pointers need pointer arithmetic in RMW
+        if (q & AtomicQual) {
+            if (pointer(type) || functionType(type)) return None;
+            type |= AtomicPointerQual;
+        }
         type = qualify(type + Pointer, q);
     }
     if (ts[i].kind == '(' && ts[i].numberType) {
@@ -629,7 +635,12 @@ inline uint readBase(DEV const Records *r, DEV const Token *ts, REF uint &i, REF
     extent = 0;
     uint q = readQualifiers(ts, i);
     bool wrapped = (q & AtomicQual) && ts[i].kind == '(' && ts[i - 1].kind == AtomicSpec;
-    if (wrapped) ++i;
+    uint inner = 0;
+    if (wrapped) {
+        ++i;
+        inner = readQualifiers(ts, i);
+        if (inner & (RestrictQual | AtomicQual)) return None;
+    }
     Token t = ts[i];
     uint type;
     if (recordWord(t.kind)) {
@@ -684,18 +695,27 @@ inline uint readBase(DEV const Records *r, DEV const Token *ts, REF uint &i, REF
         if (completed) type = (type & ~BaseMask) | baseType(completed);
     }
     if (wrapped) {
-        if (ts[i].kind != ')' || (type & (QualMask | AtomicQual))) return None;
+        // The enclosed type must be unqualified. Qualifiers on the
+        // pointed-to type survive, as in _Atomic(const int *).
+        type = pointers(r, ts, i, qualify(type, inner), extent);
+        if (type == None || ts[i].kind != ')' || qualifiers(type) || isAtomic(type)) return None;
         ++i;
     }
     q |= readQualifiers(ts, i);
-    if ((type | q) & AtomicQual) {
-        if ((q & AtomicQual) && (pointer(type) || extent)) return None;
+    if (pointer(type)) {
+        if (q & AtomicQual) {
+            if (extent || (type & PointerMask) != Pointer || functionPointer(type)) return None;
+            type |= AtomicPointerQual;
+        }
+    } else if ((type | q) & AtomicQual) {
+        if ((q & AtomicQual) && extent) return None;
         if (!baseType(type) || baseType(type) > ULongLongType || (type & ~(TypeMask | AtomicQual))) return None;
         type |= AtomicQual;
     }
-    // At this point a star can come only from a pointer typedef.
-    // "restrict int *" qualifies int and is invalid, unlike "int *restrict".
-    if (((type | q) & RestrictQual) && (!objectPointer(type) || extent)) return None;
+    // An atomic pointer and a pointer typedef can already contain a star.
+    // A restrict qualifier at the unpointed base remains invalid.
+    if (!pointer(type) && (type & RestrictQual)) return None;
+    if ((q & RestrictQual) && (!objectPointer(type) || extent)) return None;
     return qualify(type, q);
 }
 

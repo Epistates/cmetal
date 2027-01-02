@@ -156,7 +156,9 @@ unsigned release_reader(void) {
 }
 ```
 
-Direct read-modify-write expressions support `++`, `--`, `+=`, `-=`, `&=`, `|=` and `^=` with integer operands on non-boolean atomic integers. The `_Atomic` subset excludes pointers, floating-point objects, aggregates and bit-fields.
+Direct read-modify-write expressions support `++`, `--`, `+=`, `-=`, `&=`, `|=` and `^=` with integer operands on non-boolean atomic integers. The `_Atomic` subset excludes floating point objects, aggregates and bit fields.
+
+Declare an atomic pointer with `_Atomic(int *) cursor` or `int * _Atomic cursor`. Use `_Atomic int *p` for an ordinary pointer to an atomic integer. The C11 operations `atomic_fetch_add`, `atomic_fetch_sub`, `++`, `--`, `+=` and `-=` count **elements**. For example, `atomic_fetch_add(&cursor, 3)` advances 12 bytes and returns the previous pointer. Use a complete object type for arithmetic. The atomic qualifier can apply to the first star, with up to two more levels of indirection. See the [concurrent ticket example](../tests/atomic_pointers.c).
 
 For ordinary, naturally aligned integers and pointers, CMetal also accepts the [GNU atomic built-ins](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html). Use `__atomic_load_n`, `__atomic_store_n`, `__atomic_exchange_n` and `__atomic_compare_exchange_n` for scalar access. For updates, `__atomic_fetch_add` returns the old value and `__atomic_add_fetch` returns the new one. Both forms also support `sub`, `and`, `or`, `xor` and `nand`. Pointer increments count **bytes**. For example, advance a `long *cursor` by one element with `__atomic_add_fetch(&cursor, sizeof *cursor, __ATOMIC_ACQ_REL)`. The [mixed-compiler test](../tests/gnu_atomics.c) covers these operations, byte locks and fences.
 

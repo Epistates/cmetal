@@ -282,7 +282,7 @@ def diagnostics():
         ("#include <stdatomic.h>\nint f(atomic_int *p){int *x=p;return *x;}", "incompatible"),
         ("int f(_Atomic int *p){return *p/=2;}", "incompatible"),
         ("int f(void){_Atomic(float) f;return 0;}", "incompatible"),
-        ("int f(void){int * _Atomic p;return 0;}", "incompatible"),
+        ("int f(void){int * _Atomic p; p &= 3;return 0;}", "incompatible"),
         ("struct M{_Atomic int x:3;};int v;", "bit-field"),
         ("int f(void){return __atomic_load_n(1,0);}", "incompatible"),
         ("int f(void){float a; return __atomic_load_n(&a,0);}", "incompatible"),

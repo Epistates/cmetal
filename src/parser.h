@@ -537,13 +537,28 @@ struct Parser {
     }
     // The last two slots are the address (evaluated once) and the operand.
     // A fetch returns the old value. A compound assignment returns the new one.
+    // C11 fetch operations use ptrdiff_t and count elements. The GNU
+    // builtins use byte offsets and bypass this conversion.
+    uint atomicStride(uint k, uint type, uint slot) {
+        uint delta = typeAt(slot);
+        if ((k != AtomicAdd && k != AtomicSub) || pointerOrNull(delta) || floating(delta) ||
+            record(delta) || isVoid(delta) || functionPointer(type)) { fail(BadType); return 0; }
+        uint bytes = voidPointer(type) && records->gnu ? 1 : objectSize(pointee(type));
+        if (!bytes || dynamicSize(bytes)) { fail(BadPointer); return 0; }
+        convert(slot, DifferenceType);
+        return bytes;
+    }
     void atomicUpdate(uint k, uint type, bool after) {
         if (booleanType(type) || floating(typeAt(depth - 1))) { fail(BadType); return; }
-        convert(depth - 1, baseType(type));
+        uint stride = 0;
+        if (pointer(type)) stride = atomicStride(k, type, depth - 1);
+        else convert(depth - 1, baseType(type));
+        if (result.diag.error) return;
         if (!unevaluated) result.addressed = 1;
-        emit(k, baseType(type) | (after ? AtomicNew : 0), depth - 2);
+        uint mode = pointer(type) ? ULongType : baseType(type);
+        emit(k, mode | (after ? AtomicNew : 0), depth - 2, stride);
         --depth;
-        scratch->values[depth - 1] = Expr{baseType(type), None, 0};
+        scratch->values[depth - 1] = Expr{nonAtomic(signatureType(type)), None, 0};
     }
     void update(uint k) {
         Expr v = scratch->values[depth - 1];
@@ -847,7 +862,7 @@ struct Parser {
             fail(BadPointer);
             return;
         } else if ((k == '+' && left != right) || (k == '-' && left && !right)) {
-            type = signatureType(left ? a : b);
+            type = nonAtomic(signatureType(left ? a : b));
             uint bytes = voidPointer(type) ? 1 : objectSize(pointee(type));
             if (!bytes) { fail(row(pointee(type)) ? IncompleteObject : IncompleteRecord); return; }
             uint index = left ? b : a;
@@ -920,7 +935,7 @@ struct Parser {
             else emit(Store, place | (widthShift(type) << 8), slot, uint(keep));
         }
         if (place == Indirect || bitPlace(place)) --depth;
-        scratch->values[depth - 1] = Expr{signatureType(type), None, 0};
+        scratch->values[depth - 1] = Expr{nonAtomic(signatureType(type)), None, 0};
     }
     // A void cast discards a value, but its operand still runs. If the
     // entire operand is pure we can drop it, including its data imports.
@@ -1219,7 +1234,7 @@ struct Parser {
         uint args = (k == AtomicFence || k == AtomicLockFree) ? 1 :
                     (k == AtomicLoad || byte) ? 2 : k == AtomicCAS ? 5 + uint(gnu) : 3;
         if (depth - at != args) { fail(Arity); return; }
-        uint t = VoidType;
+        uint t = VoidType, stride = 0;
         if (k != AtomicFence) {
             uint ptr = typeAt(at);
             if (!objectPointer(ptr)) { fail(BadType); return; }
@@ -1227,13 +1242,13 @@ struct Parser {
             if (byte) t = UCharType;
             else if (gnu) {
                 t = signatureType(dest);
-                if (!pointer(t) && (!baseType(t) || baseType(t) > ULongLongType || isAtomic(t))) {
+                if (isAtomic(t) || (!pointer(t) && (!baseType(t) || baseType(t) > ULongLongType))) {
                     fail(BadType);
                     return;
                 }
             } else {
                 if (!isAtomic(dest)) { fail(BadType); return; }
-                t = baseType(dest);
+                t = nonAtomic(signatureType(dest));
             }
             if (k == AtomicLockFree) {
                 depth = at;
@@ -1249,8 +1264,8 @@ struct Parser {
             }
             if (k >= AtomicAdd && k <= AtomicNand) {
                 if (booleanType(t)) { fail(BadType); return; }
-                // GNU pointer fetch operations use byte displacements.
-                convert(at + 1, pointer(t) ? SizeType : t);
+                if (pointer(t) && !gnu) stride = atomicStride(k, t, at + 1);
+                else convert(at + 1, pointer(t) ? SizeType : t);
             } else if (k != AtomicLoad && !byte) convert(at + (k == AtomicCAS ? 2 : 1), t);
         }
         // Order arguments are ordinary evaluated expressions. The backend
@@ -1267,6 +1282,7 @@ struct Parser {
         // the full pointer or enum type in the expression for later uses.
         uint mode = pointer(t) ? ULongType : baseType(t);
         push(k, mode | (after ? AtomicNew : 0), resultType);
+        if (!result.diag.error) ir[result.ops - 1].pc = stride;
     }
     MC_NOINLINE void invoke(Operator open, REF uint &used) {
         if (open.arg & BuiltinCall) {

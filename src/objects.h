@@ -28,7 +28,7 @@ struct Delimiters {
 // without the integer promotions. Array and function expressions already
 // have pointer types. Pointee qualifiers must survive this conversion.
 inline uint genericControl(uint type) {
-    return signatureType(type) & ~(ZeroFlag | (isAtomic(type) ? AtomicQual : 0u));
+    return nonAtomic(signatureType(type)) & ~ZeroFlag;
 }
 inline bool genericMatch(PointerContext context, uint a, uint b) {
     context.complete(a, b);

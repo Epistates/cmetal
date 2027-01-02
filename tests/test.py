@@ -230,6 +230,7 @@ def codegen_tests():
     extensions.pointer_sign_mode()
     floating.half_precision()
     integers.atomic_integers()
+    integers.atomic_pointers()
     integers.gnu_atomics()
     integers.integer_formats()
     integers.declaration_units()

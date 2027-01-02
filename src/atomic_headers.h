@@ -20,6 +20,7 @@ typedef enum memory_order {
 #define ATOMIC_INT_LOCK_FREE 2
 #define ATOMIC_LONG_LOCK_FREE 2
 #define ATOMIC_LLONG_LOCK_FREE 2
+#define ATOMIC_POINTER_LOCK_FREE 2
 
 typedef _Atomic(_Bool) atomic_bool;
 typedef _Atomic(char) atomic_char;

@@ -24,6 +24,41 @@ def gnu_atomics():
     print("ok   GNU integer and pointer atomics, 4 threads, fences, byte locks and 64 bitwise updates in nine mixed builds")
 
 
+def atomic_pointers():
+    path = ROOT / "tests/atomic_pointers.c"
+    for i, tool in enumerate((CLANG + ["-O2"], CC + ["-O0"], CC + ["-O3"])):
+        run(*tool, "-std=c11", "-c", path, "-o", f"claim{i}.o")
+        run(*tool, "-std=c11", "-DDRIVER", "-c", path, "-o", f"driver{i}.o")
+    for i in range(3):
+        for j in range(3):
+            run(*CLANG, f"driver{i}.o", f"claim{j}.o", "-o", "pointers")
+            run("./pointers")
+    # Apple Clang rejects pointer compound assignments on atomic lvalues.
+    unit = source("compound.c", """int main(void) {
+        int a[5];
+        _Atomic(int *) p = &a[2];
+        if ((p += -1) != a+1 || (p -= -2) != a+3) return 1;
+        return p != a+3;
+    }""")
+    run(*CC, "-std=c11", "-O3", "-fuse-ld=metal", unit, "-o", "compound")
+    run("./compound")
+    for code in (
+        "void f(_Atomic(int *) *p){atomic_fetch_or(p,1);}",
+        "void f(_Atomic(int *) *p){atomic_store(p,1);}",
+        "void f(_Atomic(int *) *p){atomic_fetch_sub(p, p);}",
+        "void f(_Atomic(int *) *p){long *v;atomic_compare_exchange_strong(p,&v,0);}",
+        "void f(const _Atomic(int *) *p){atomic_exchange(p,0);}",
+        "struct S; void f(_Atomic(struct S *) *p){++*p;}",
+        "void f(int **p){atomic_fetch_add(p,1);}",
+        "void f(int * _Atomic p){p+=0.5;}",
+        "void f(){_Atomic(int *const) x;}",
+        "int *p; _Atomic(int *) *q=&p;",
+        "_Atomic(int *) p; int **q=&p;",
+    ):
+        run(*CC, "-std=c11", "-c", source("bad.c", "#include <stdatomic.h>\n" + code), fails=True)
+    print("ok   atomic pointer strides, signed displacements, compare exchange and concurrent mixed callers")
+
+
 def atomic_integers():
     source("atom.h", r'''
 #include <stdatomic.h>

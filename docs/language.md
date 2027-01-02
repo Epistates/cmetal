@@ -211,7 +211,7 @@ The following headers are built in.
 | `<objc/objc.h>`, `<objc/runtime.h>`, `<objc/message.h>` | Selected C interfaces to Apple’s runtime, including classes, selectors and message sends |
 | `<threads.h>` | C11 thread creation, joins, mutexes, conditions, thread-specific storage and one-time initialization |
 | `<pthread.h>` | Threads, thread-local keys, mutexes, condition variables and one-time initialization |
-| `<stdatomic.h>` | Integer atomics, flags, fences and memory orders |
+| `<stdatomic.h>` | Integer and pointer atomics, flags, fences and memory orders |
 | `<sys/sysctl.h>`, `<mach/mach_time.h>` | Hardware queries, Mach timestamps and timebase conversion |
 
 These declarations cover a subset of the Apple arm64 C and POSIX interfaces. Calls link to libSystem. The driver leaves SDK include directories out of the search path. Supply additional headers written for the supported subset using `-I`.
