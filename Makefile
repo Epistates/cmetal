@@ -60,7 +60,8 @@ build/cmetal: src/main.mm build/compiler.metallib $(CLI_ASSETS) $(HEADERS) Makef
 
 sdk: build/libcmetal.dylib build/CMetalCore.xcframework/Info.plist build/swift/Compiler.o
 
-build/sdk.o: sdk/cmetal.mm include/cmetal.h $(HEADERS) Makefile | build
+# The SDK also compiles the shared grid entry points for CPU execution.
+build/sdk.o: sdk/cmetal.mm include/cmetal.h src/compiler.metal $(HEADERS) Makefile | build
 	$(CXX) $(CXXFLAGS) -Iinclude -Isrc -fvisibility=hidden -fvisibility-inlines-hidden -c $< -o $@
 
 build/shaders.o: sdk/library.s build/compiler.metallib Makefile
